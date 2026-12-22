@@ -1,0 +1,105 @@
+# Requirements traceability
+
+Source of truth: `docs/brief.md`. This is a P0 design artifact; all statuses are `Planned` and no application tests have been run.
+
+Planned task locations:
+
+- T1: setup, Prisma schema, migrations, seed and reset fixtures.
+- T2: authentication, catalogue and warehouse APIs.
+- T3: receive, issue and transfer service/controller plus concurrency tests.
+- T4: adjustment/reversal, stock and movement queries, reconciliation and CSV.
+- T5: core UI forms and stock views.
+- T6: UI movement history, filters, export and retry handling.
+- T7: final review, acceptance evidence and documentation.
+
+## Functional and technical requirements
+
+| ID | Brief section | Requirement | Planned task | Planned code location | Planned test | Status |
+|---|---|---|---|---|---|---|
+| FR-01 | 1 | Provide a working, independently demonstrable inventory ledger prototype. | T1-T7 | `apps/api`, `apps/web`, `docs/` | Fresh setup smoke test and demo script | Planned |
+| FR-02 | 1 | Support reliable receipt, issue and transfer stock counts across locations. | T3 | `apps/api/src/movements/` | Receive, issue and transfer integration tests | Planned |
+| FR-03 | 1 | Prevent staff from creating negative inventory. | T3 | `movement.service.ts`, Prisma schema/migration | Insufficient-stock and concurrent-issue tests | Planned |
+| FR-04 | 1 | Recover safely from an operation failure without partial state. | T3 | Movement transaction service | Mid-transfer failure rollback test | Planned |
+| FR-05 | 2.1 | Maintain products with unique SKU, name and unit. | T1-T2 | `prisma/schema.prisma`, `products/` | Product uniqueness and catalogue API tests | Planned |
+| FR-06 | 2.1 | Maintain two warehouse records for the demonstration. | T1-T2 | `warehouses/`, seed | Seed/reset fixture test | Planned |
+| FR-07 | 2.1 | Display current stock by product for each warehouse. | T4-T5 | `stock/`, web stock page | Stock query/UI test | Planned |
+| FR-08 | 2.1 | Search stock by SKU. | T4-T5 | Stock query DTO/service and stock UI | SKU filter test | Planned |
+| FR-09 | 2.1 | Flag low stock using a documented threshold. | T4-T5 | Stock service/UI; `docs/decisions.md` | Quantity 5 and 6 boundary tests | Planned |
+| FR-10 | 2.1 | Represent opening stock with seeded opening movements or documented starting balances. | T1 | Seed and migration | Seed reconciliation test | Planned |
+| FR-11 | 2.2 | Provide separate receive and issue forms with warehouse, product, quantity, reference and reason. | T3, T5 | Movement DTOs/controllers and web forms | API validation and UI form tests | Planned |
+| FR-12 | 2.2 | Validate positive whole quantities. | T3 | DTO validation | Zero, negative, fractional and nonnumeric quantity tests | Planned |
+| FR-13 | 2.2 | Validate sufficient stock for issues. | T3 | Movement service | Insufficient issue test | Planned |
+| FR-14 | 2.2 | Calculate new balances on the server. | T3 | Movement service | Ignore client balance and assert persisted balance | Planned |
+| FR-15 | 2.2 | Write movement and balance in one transaction. | T3 | Prisma transaction in movement service | Commit and rollback integration tests | Planned |
+| FR-16 | 2.2 | Failed movements change neither stock nor ledger. | T3 | Movement service | Failed issue and injected mid-operation failure tests | Planned |
+| FR-17 | 2.3 | Transfer only between distinct warehouses. | T3 | Transfer DTO/service | Same-source/destination rejection test | Planned |
+| FR-18 | 2.3 | Transfer equal quantity out of source and into destination atomically. | T3 | Transfer transaction | Transfer conservation and rollback tests | Planned |
+| FR-19 | 2.3 | Allow managers to create reasoned adjustments. | T4 | Adjustment DTO/service and role guard | Manager success; staff/viewer rejection tests | Planned |
+| FR-20 | 2.3 | Allow compensating reversals without editing historical entries. | T4 | Adjustment/reversal service | Reversal creates new movement test | Planned |
+| FR-21 | 2.3 | Use stable request IDs to make duplicate clicks/retries safe. | T3 | Idempotency guard/repository logic; web mutation client | Same request twice returns original result | Planned |
+| FR-22 | 2.4 | Show movement actor, timestamp, action, signed quantity and reference. | T4, T6 | Movement query/API and history page | Movement projection test | Planned |
+| FR-23 | 2.4 | Filter movements by product, warehouse and date. | T4, T6 | Movement query DTO/service/UI | Combined filter and pagination tests | Planned |
+| FR-24 | 2.4 | Export displayed balances. | T4, T6 | CSV service/controller and export UI | Filtered CSV response test | Planned |
+| FR-25 | 2.4 | Reconcile opening balance plus signed movements to current balance. | T4, T7 | Reconciliation query/service | SQL aggregation reconciliation test | Planned |
+| FR-26 | 2.4 | Demonstrate competing issues where only one can succeed and the rejected request has no ledger effect. | T3, T7 | Concurrency test suite and demo instructions | Two independent concurrent requests | Planned |
+| IMP-01 | 3.01 | Implement products/SKUs, warehouses and opening stock via ledger movements; use integer quantities and unique SKUs. | T1-T2 | Prisma schema, seed, catalogue modules | Schema, seed and uniqueness tests | Planned |
+| IMP-02 | 3.02 | Implement receive, issue and transfer with reasons, references and authenticated actors. | T2-T3 | Auth and movement modules | Authenticated mutation integration tests | Planned |
+| IMP-03 | 3.03 | Use an append-only ledger, atomic balance updates, negative-stock prevention and duplicate prevention. | T3-T4 | Movement service, DB trigger, idempotency repository | Append-only, rollback, duplicate and race tests | Planned |
+| IMP-04 | 3.04 | Provide current stock and low-stock views by location with filters, pagination and CSV export. | T4-T6 | Stock/movement query modules and web views | API pagination/filter/export tests and UI smoke tests | Planned |
+| IMP-05 | 3.05 | Implement manager-only adjustment as a new compensating movement. | T4 | Adjustment service/role guard | Role and ledger-history tests | Planned |
+| RULE-01 | 4 | Model Product, Warehouse, StockBalance, Movement and MovementLine with SKU, quantity, locations, reason, reference, request ID, actor and timestamps. | T1 | Prisma schema/migrations | Migration schema test | Planned |
+| RULE-02 | 4 | Staff receives/issues/transfers; managers adjust with reason; read-only users view/export. | T2-T6 | Auth guards and route/UI permissions | API and UI role matrix tests | Planned |
+| RULE-03 | 4 | No actor may edit a committed ledger entry. | T3-T4 | No mutation routes plus DB trigger | Direct DB and HTTP update/delete rejection tests | Planned |
+| RULE-04 | 4 | Expose the six specified endpoints. | T2-T4 | Controllers in auth/catalogue/movements/stock | Supertest route contract tests | Planned |
+| RULE-05 | 4 | Standard quantities are positive integers; adjustment direction is explicit. | T3-T4 | DTO validation | Validation matrix tests | Planned |
+| RULE-06 | 4 | One transaction updates both transfer sides and balance never goes below zero. | T3 | Transfer/stock transaction service | Transfer rollback and check-constraint tests | Planned |
+| RULE-07 | 4 | Stable request IDs return the original result for the same payload and reject changed-payload reuse. | T3 | Idempotency persistence/service | Duplicate and 409 changed-payload tests | Planned |
+
+## Test data, acceptance and demonstration
+
+| ID | Brief section | Requirement | Planned task | Planned code location | Planned test | Status |
+|---|---|---|---|---|---|---|
+| TEST-01 | 5 | Seed two warehouses, five SKUs, and one SKU with opening stock 10 at A and 3 at B. | T1 | `apps/api/prisma/seed.ts`, fixtures | Seed verification test | Planned |
+| TEST-02 | 5 | Demonstration sequence: transfer 4, issue 2, then two competing issues of 3 at A. | T3, T7 | Integration fixtures and demo guide | End-to-end scenario test | Planned |
+| TEST-03 | 5 | Provide reset instructions and deterministic failure fixtures. | T1, T7 | README/setup docs and test fixtures | Reset/reseed smoke test | Planned |
+| AC-01 | 6.01 | Transfer decreases source and increases destination equally, or changes neither. | T3 | Transfer integration test | Assert response and both balances/ledger rows | Planned |
+| AC-02 | 6.02 | Concurrent issues exceeding available stock cannot both succeed. | T3 | PostgreSQL concurrency suite | Two independent sessions and final DB state | Planned |
+| AC-03 | 6.03 | Repeated movement ID returns original result without double-counting. | T3 | Idempotency integration test | Same request ID twice | Planned |
+| AC-04 | 6.04 | CSV balances reconcile to movement history and unauthorized adjustment is refused. | T4, T7 | Export/reconciliation and auth tests | Compare CSV totals; test non-manager adjustment | Planned |
+| DEMO-01 | 7 | Demonstrate transfer conservation and ledger reconciliation. | T7 | Demo checklist and evidence | Manual/automated evidence record | Planned |
+| DEMO-02 | 7 | Demonstrate failed issue leaves no movement. | T3, T7 | Integration test and demo | Before/after stock and ledger assertions | Planned |
+| DEMO-03 | 7 | Demonstrate retry does not duplicate. | T3, T7 | Idempotency test and UI retry path | Original result and one ledger effect | Planned |
+| DEMO-04 | 7 | Demonstrate unauthorized manager adjustment and export totals. | T4, T7 | Role/export tests and demo | API/UI authorization plus CSV assertion | Planned |
+| DEMO-05 | 7 | Mutation tests assert response and persisted state before/after. | T3-T4 | Supertest integration suite | Response/database paired assertions | Planned |
+| DEMO-06 | 7 | Concurrency tests use two independent requests/sessions and assert no partial rejected change. | T3 | PostgreSQL test suite | Race-condition integration test | Planned |
+| EVID-01 | 8 | Record test ID, preconditions, input, expected/actual result and pass/fail for each acceptance criterion. | T7 | `docs/test-evidence.md` (planned) | Evidence review checklist | Planned |
+| EVID-02 | 8 | Include automated test commands and explain manual-only checks. | T7 | README and evidence docs | Documentation review | Planned |
+| EVID-03 | 8 | Report failed or unfinished tests. | T7 | Evidence/status docs | Final review checklist | Planned |
+
+## Submission, boundaries and evaluation
+
+| ID | Brief section | Requirement | Planned task | Planned code location | Planned test | Status |
+|---|---|---|---|---|---|---|
+| SUB-01 | 9 | Use React/Next.js or equivalent frontend and Node/NestJS or equivalent backend; justify alternatives. | T1, T7 | `apps/web`, `apps/api`, README | Build and setup smoke tests | Planned |
+| SUB-02 | 9 | Use PostgreSQL/MySQL or justify an alternative. | T1, T7 | Prisma datasource and README | Database migration test | Planned |
+| SUB-03 | 9 | Use fictional data, own repository, local runnable setup, and prioritize core workflow. | T1, T7 | Seed, README, demo | Fresh local setup test | Planned |
+| SUB-04 | 10 | Submit repository setup instructions, dependency versions, sample credentials, seed/fixtures, assumptions, limitations and test instructions. | T7 | README and `docs/` | Documentation completeness review | Planned |
+| SUB-05 | 10 | Provide a 3-5 minute recording of the main workflow and one failure scenario. | T7 | Submission artifact/instructions | Manual recording review | Planned |
+| SUB-06 | 10 | Provide reconciliation example, transaction strategy, ER diagram and race-condition test. | T7 | `docs/data-model.md`, `docs/architecture.md`, evidence | Documentation/evidence review | Planned |
+| SUB-07 | 10 | Provide ER diagram, permission matrix, API examples, migrations/seed commands and requirement-to-test mapping. | T1, T7 | `docs/*.md`, README | Documentation review | Planned |
+| REVIEW-01 | 12 | Be ready to explain design choices, demonstrate fresh setup and make a small interview change. | T7 | README/demo notes | Fresh setup and change rehearsal | Planned |
+| REVIEW-02 | 12 | Disclose AI/tool assistance and verify generated code. | T7 | README/submission notes | Disclosure checklist | Planned |
+| REVIEW-03 | 12 | Do not commit secrets. | T1, T7 | `.env.example`, `.gitignore`, README | Secret scan/review | Planned |
+| REVIEW-04 | 12 | Document incomplete items rather than hiding them. | T7 | Status/evidence docs | Final status review | Planned |
+
+## Contradictions and ambiguities
+
+- The task says the brief is the source of truth, while `AGENTS.md` adds implementation rules not stated in the brief, including JWT, hashed passwords, a request-ID error format, lock ordering, SHA-256 canonical payload hashing, DB triggers, formula-injection-safe CSV, and responsive breakpoints. These are treated as project constraints and are called out in `docs/decisions.md`.
+- The brief says managers may make a “compensating reversal” but does not define whether reversal has a separate endpoint or is represented by `POST /movements/adjust`; this design uses the adjustment endpoint with explicit direction and an optional source movement reference.
+- The brief requires “read-only users” but names no role; this design names that role `VIEWER` to align with `AGENTS.md`.
+- The brief specifies a low-stock flag but no threshold; the project instruction supplies `quantity <= 5`.
+- The brief requires a stable request ID but does not define its transport or format; this design uses a required `requestId` in each mutation body and persists a canonical-payload hash.
+- The brief does not define authentication endpoints, user provisioning, pagination parameters, date format, CSV schema, error schema, or whether an issue/transfer reference must be unique; these are design assumptions documented in `docs/decisions.md` and `docs/api.md`.
+- The brief says opening stock may be a seeded movement or documented starting balance; this design chooses seeded opening movements so reconciliation is ledger-complete.
+- The brief says the receiver/issuer form includes a warehouse, while transfer needs source and destination; the design uses one warehouse for receive/issue and two distinct warehouses for transfer.
+- The supplied text contains encoding artifacts in the copied bullet/dash characters; the meaning is still unambiguous.
