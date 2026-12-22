@@ -25,8 +25,8 @@ flowchart LR
 | Module | Responsibilities | Does not do |
 |---|---|---|
 | Auth | Password hashing, login, JWT issuance, authenticated actor, role guards | Stock writes or permission decisions in the UI only |
-| Products | Product/SKU CRUD needed for catalogue, SKU uniqueness and unit validation | Direct balance updates |
-| Warehouses | Warehouse records and lookup/validation | Movement ledger writes |
+| Products | Product/SKU CRUD needed for catalogue, SKU uniqueness and unit validation; create zero `StockBalance` rows for every existing warehouse in the same transaction | Direct movement or balance quantity updates outside the catalogue transaction |
+| Warehouses | Warehouse records and lookup/validation; create zero `StockBalance` rows for every existing product in the same transaction | Direct movement or balance quantity updates outside the catalogue transaction |
 | Movements | DTO validation, request-id idempotency, receive/issue/transfer/adjust/reversal rules, actor/reason/reference, transaction orchestration | HTTP formatting or UI state |
 | Stock | Balance reads, low-stock flag, filters, pagination, reconciliation aggregation and CSV escaping | Any second stock-write path |
 | Web core | Login, role-aware forms, loading/empty/error/success states, retry with same request ID, responsive layouts | Trusting client-calculated balances or enforcing security alone |
@@ -45,18 +45,19 @@ sequenceDiagram
   UI->>API: POST movement + stable requestId + JWT
   API->>API: Validate DTO and role
   API->>S: actor, normalized payload
+  S->>DB: Begin transaction
+  S->>DB: pg_advisory_xact_lock(hash(requestId))
   S->>DB: Find requestId and payload hash
   alt Existing request, same hash
     DB-->>S: Original result
-    S-->>API: Original response, no writes
+    S-->>API: Original stored response, including balanceAfter snapshots; no writes
   else Existing request, changed hash
     DB-->>S: Hash mismatch
     S-->>API: 409 REQUEST_ID_REUSED
   else New request
-    S->>DB: Begin transaction
     S->>DB: Lock sorted balance rows
     S->>DB: Conditional balance updates
-    S->>DB: Insert movement and lines
+    S->>DB: Insert movement, immutable responseSnapshot and lines with balanceAfter snapshots
     alt Any validation, constraint or write failure
       DB-->>S: Error; rollback all writes
       S-->>API: Error with request ID
@@ -72,30 +73,31 @@ sequenceDiagram
 
 1. Authenticate actor and require STAFF or MANAGER.
 2. Validate warehouse, product, positive integer quantity, reason and reference.
-3. Check request ID/hash before opening a write transaction.
+3. Begin the transaction, take `pg_advisory_xact_lock` on a deterministic hash of `requestId`, and look up the existing movement. Return its `responseSnapshot` for the same hash, or 409 for a different hash; only a new request proceeds.
 4. Lock the `(warehouseId, productId)` balance row in canonical order.
-5. Insert a positive receive movement/line and increment the balance.
+5. Increment the balance, then insert the positive receive movement/line with its `responseSnapshot`.
 6. Commit both ledger and balance, or roll back both on failure.
 
 ## Issue
 
 1. Authenticate actor and require STAFF or MANAGER.
 2. Validate positive integer quantity and required metadata.
-3. Check idempotency.
+3. Begin the transaction, take `pg_advisory_xact_lock` on a deterministic hash of `requestId`, and look up the existing movement. Return its `responseSnapshot` for the same hash, or 409 for a different hash; only a new request proceeds.
 4. Lock the source balance row in canonical order.
 5. Perform a conditional decrement where `quantity >= requestedQuantity`.
 6. If no row is updated, return `INSUFFICIENT_STOCK`; insert no movement.
-7. If successful, insert a signed negative issue line and commit the balance and ledger together.
+7. If successful, insert a signed negative issue line with the resulting `balanceAfter` and commit the balance and ledger together.
 
 ## Transfer
 
 1. Authenticate actor and require STAFF or MANAGER.
 2. Validate positive integer quantity and reject equal source/destination warehouses.
-3. Check idempotency.
+3. Begin the transaction, take `pg_advisory_xact_lock` on a deterministic hash of `requestId`, and look up the existing movement. Return its `responseSnapshot` for the same hash, or 409 for a different hash; only a new request proceeds.
 4. Sort both `(warehouseId, productId)` keys by `(warehouseId, productId)` and lock in that order.
-5. Conditionally decrement source, then increment destination inside one transaction.
-6. Insert one transfer movement with two lines: negative source and positive destination.
-7. Commit both sides, or roll back both sides and the ledger if any step fails.
+5. Inside the transaction, validate the transfer shape: exactly two lines, the same product, distinct warehouses, equal absolute quantities and opposite signs. These cross-row rules are service validations or database-trigger validations, not a simple row-level `CHECK`.
+6. Conditionally decrement source, then increment destination inside the same transaction.
+7. Derive source from the negative line and destination from the positive line; insert the movement, immutable `responseSnapshot` and both lines with `balanceAfter` values atomically after the two balance updates. No later update is made to ledger rows.
+8. Commit both sides, or roll back both sides and the ledger if any step fails.
 
 ```mermaid
 sequenceDiagram
@@ -103,8 +105,8 @@ sequenceDiagram
   participant M as Movement service
   participant DB as PostgreSQL
   C->>M: transfer(source, destination, quantity, requestId)
-  M->>DB: Check requestId/hash
-  M->>DB: BEGIN; lock sorted source/destination balances
+  M->>DB: BEGIN; pg_advisory_xact_lock(hash(requestId)); lookup requestId/hash
+  M->>DB: lock sorted source/destination balances
   alt source == destination or invalid quantity
     M-->>C: 400 validation error; no transaction writes
   else insufficient source or mid-transfer failure
@@ -113,19 +115,19 @@ sequenceDiagram
     M-->>C: error; unchanged balances and ledger
   else valid
     M->>DB: decrement source and increment destination
-    M->>DB: insert movement + two lines
+    M->>DB: validate two signed lines and insert movement + responseSnapshot + two lines
     M->>DB: COMMIT
-    M-->>C: success and both balances
+      M-->>C: success, both locations, signed lines and stored balanceAfter values
   end
 ```
 
 ## Adjustment and reversal
 
 1. Authenticate and require MANAGER.
-2. Validate explicit direction (`INCREASE` or `DECREASE`), positive integer quantity, reason and reference.
-3. Optionally validate a source movement ID for a compensating reversal; never mutate that source row.
+2. Validate explicit direction (`INCREASE` or `DECREASE`), positive integer quantity, reason and reference. A request with `reversalOfMovementId` is classified as `REVERSAL`; a normal adjustment must omit it.
+3. Only `RECEIVE`, `ISSUE`, `TRANSFER` and `ADJUST` are reversible; `OPENING` and `REVERSAL` are not. For a `REVERSAL`, inside the transaction validate that the original exists, is a committed eligible movement, has no existing reversal, and can be fully negated without making any balance negative. Lock the original and affected balance rows; never mutate the original row.
 4. Apply the same conditional nonnegative balance update and transaction pattern as issue/receive.
-5. Insert a new adjustment movement with a signed line and audit metadata.
+5. Insert a new `ADJUST` or `REVERSAL` movement with a signed line, immutable `balanceAfter`, response snapshot and audit metadata. The transaction order is lock, lookup, update balances, insert `Movement` with `responseSnapshot` and lines; ledger rows are never updated later.
 6. A staff/viewer request is rejected before any database write.
 
 ```mermaid
@@ -139,7 +141,7 @@ sequenceDiagram
     G-->>C: 403 FORBIDDEN; no ledger effect
   else manager
     G->>M: explicit direction + reason + requestId
-    M->>DB: idempotency check and transaction
+    M->>DB: BEGIN; pg_advisory_xact_lock(hash(requestId)); lookup requestId/hash
     alt duplicate same payload
       DB-->>M: original result
       M-->>C: original result, no duplicate
@@ -157,4 +159,4 @@ sequenceDiagram
 
 ## Read and reconciliation flow
 
-The stock and movement query services apply validated filters, stable ordering and pagination. Reconciliation uses SQL aggregation of opening and signed movement lines grouped by warehouse/product, then compares the result to `StockBalance`; it does not issue one query per row. CSV export serializes the displayed balance result and escapes cells beginning with formula characters.
+The stock and movement query services apply validated filters, stable ordering and pagination. Reconciliation uses SQL aggregation of opening and signed movement lines grouped by warehouse/product, then compares the result to `StockBalance`; it does not issue one query per row. Tests also assert this invariant after mutations, but mutations do not run a full-history reconciliation check. Because every product/warehouse pair has a `StockBalance` row, including zero rows, low-stock queries include products with no stock. CSV export serializes the displayed balance result and escapes cells beginning with formula characters.

@@ -10,7 +10,7 @@ Rejected alternative: allow receive, issue and transfer controllers to update ba
 
 ## D-02: Transaction strategy
 
-Each movement and all affected `StockBalance` rows are written in one database transaction. Transfer creates the two signed lines and updates both balances in that transaction. Issue and decrease operations use a conditional `UPDATE ... WHERE quantity >= requested` and treat zero affected rows as insufficient stock. Database checks provide a final nonnegative invariant.
+Each mutation begins one database transaction by taking `pg_advisory_xact_lock` on a deterministic hash of `requestId`, then looking up an existing `Movement`. A matching `payloadHash` returns its immutable `responseSnapshot`; a different hash returns HTTP 409. Only a new request proceeds to lock balances, update them, and insert the `Movement` with its `responseSnapshot` and lines. Transfer creates the two signed lines and updates both balances in that transaction. Issue and decrease operations use a conditional `UPDATE ... WHERE quantity >= requested` and treat zero affected rows as insufficient stock. Database checks provide a final nonnegative invariant. Ledger rows are never updated after insertion.
 
 Rejected alternative: update the balance first and write the ledger asynchronously. A process failure could leave stock and history inconsistent.
 
@@ -22,21 +22,21 @@ Rejected alternative: lock rows in request order. It permits avoidable deadlocks
 
 ## D-04: Idempotency
 
-Require a client-generated stable UUID `requestId` on every mutation. Persist it uniquely with a SHA-256 hash of a canonical JSON payload containing operation and business fields (excluding volatile headers). The same request ID and hash returns the original committed result; the same ID with a different hash returns HTTP 409. The UI retains the ID for timeout retries.
+Require a client-generated stable UUID `requestId` on every mutation. Inside the transaction, first take `pg_advisory_xact_lock` on a deterministic hash of the request ID, then look up the unique `Movement.requestId`. Persist the request ID with a SHA-256 hash over deterministic UTF-8 canonical JSON containing the action, authenticated actor ID, and canonical request payload. Canonical JSON recursively sorts object keys, preserves array order and uses no insignificant whitespace. On commit, store the complete successful response body in an immutable `responseSnapshot`. The same request ID and hash returns that snapshot, including the originally stored `MovementLine.balanceAfter` values; it never substitutes the current stock balance. The same ID with a different hash returns HTTP 409. Only new requests touch balances or insert ledger rows. The UI retains the ID for timeout retries.
 
-Rejected alternative: use a client-generated movement ID without storing the canonical payload. A reused ID with changed business data could be silently misinterpreted.
+Rejected alternative: hash only the request body or use a client-generated movement ID without actor/action context. A reused ID across actions or actors, or with changed business data, could be silently misinterpreted.
 
 ## D-05: Append-only enforcement
 
-Expose no movement update/delete routes, make movement tables immutable to the application role, and add a PostgreSQL trigger rejecting `UPDATE` and `DELETE` on `Movement` and `MovementLine`. Corrections are new `ADJUST` or `REVERSAL` movements with a reason and optional source movement reference.
+Expose no movement update/delete routes, make movement tables immutable to the application role, and add a PostgreSQL trigger rejecting `UPDATE` and `DELETE` on `Movement` and `MovementLine`. Corrections are new `ADJUST` or `REVERSAL` movements with a reason and optional source movement reference. `MovementLine.balanceAfter` is written at commit time and never changes when later movements occur.
 
 Rejected alternative: rely only on the UI hiding edit/delete buttons. Direct API or database access could still rewrite history.
 
-## D-06: Opening stock
+## D-06: Opening stock and zero balance rows
 
-Seed opening stock as `OPENING` movements with normal movement lines and resulting balances. This makes reconciliation complete from the ledger and makes the initial quantities explainable.
+Seed opening stock as `OPENING` movements with normal movement lines and resulting balances. Also create a zero `StockBalance` row for every product/warehouse pair. Creating a product inserts zero rows for all existing warehouses; creating a warehouse inserts zero rows for all existing products. These inserts occur transactionally with catalogue/warehouse creation, and seed/reset creates the full Cartesian set. This makes reconciliation complete from the ledger, makes initial quantities explainable, and ensures zero-stock products appear in low-stock results.
 
-Rejected alternative: insert unexplained `StockBalance` numbers. That would make the required reconciliation incomplete.
+Rejected alternative: create balance rows only after the first movement, or insert unexplained nonzero `StockBalance` numbers. The former hides zero-stock products from low-stock queries; the latter makes reconciliation incomplete.
 
 ## D-07: Low-stock threshold
 
@@ -46,7 +46,7 @@ Rejected alternative: let each UI page choose its own threshold. That would prod
 
 ## D-08: Adjustment direction
 
-Adjustment requests require explicit `INCREASE` or `DECREASE` direction plus a positive quantity. A reversal is an adjustment that references the movement being compensated and writes the opposite signed effect as a new row.
+Adjustment requests require explicit `INCREASE` or `DECREASE` direction plus a positive quantity. `RECEIVE`, `ISSUE`, `TRANSFER` and `ADJUST` are reversible; `OPENING` and `REVERSAL` are not. A reversal is a new movement with action `REVERSAL` that references the movement being compensated and writes the opposite signed effect as a new row. `reversalOfId` is unique, so one original movement can have at most one reversal. This design assumes a reversal is full and exact; partial reversals are not supported. Because the brief does not specify partial reversal behavior, that is an unresolved product decision before implementation.
 
 Rejected alternative: accept signed user-entered quantities. It is easier to submit an accidental double-negative and makes authorization/audit intent less clear.
 
@@ -64,7 +64,7 @@ Rejected alternative: trust a role supplied by the browser. It would not authent
 
 ## D-11: Reconciliation
 
-Compute expected balances using a SQL aggregation of opening and signed movement lines grouped by product and warehouse, then compare with `StockBalance`. Use pagination for list endpoints and composite B-tree indexes for stock/history filters.
+Compute expected balances using a SQL aggregation of opening and signed movement lines grouped by product and warehouse, then compare with mutable `StockBalance`. Do not run a full-history reconciliation check in every mutation; retain reconciliation coverage in tests and the standalone reconciliation query. Use pagination for list endpoints and composite B-tree indexes for stock/history filters.
 
 Rejected alternative: query and sum one movement row at a time in application code. That is an N+1 pattern and becomes slower as history grows.
 
@@ -116,9 +116,33 @@ Core and history pages show loading, empty, error and success states; mutation r
 
 Rejected alternative: treat the API as sufficient and omit failure/retry states. The brief requires an independently demonstrable workflow through the UI as well as API authorization tests.
 
+## D-21: Historical balance snapshots
+
+Each `MovementLine` stores `balanceAfter`, the resulting balance for its warehouse/product immediately after that movement commits. It is immutable historical data. Duplicate request replay returns the original stored line and `balanceAfter`, not the current `StockBalance` after later movements. Signed quantity is the sole direction indicator: positive increases stock and negative decreases stock.
+
+Rejected alternative: calculate `balanceAfter` at read time from the current balance or keep a separate direction column. Read-time calculation would corrupt historical results after later movements; a direction column would duplicate the sign and permit contradictory data.
+
+## D-22: Transfer location derivation
+
+Transfer source and destination are derived from the signed movement lines: the negative line is the source and the positive line is the destination. API transfer responses and movement-history projections expose both locations explicitly so consumers do not need to infer them from an opaque movement ID.
+
+Rejected alternative: store independent source/destination columns as another source of truth. That could disagree with the signed lines used for reconciliation.
+
+## D-23: Reversal uniqueness and partial reversal assumption
+
+Make `Movement.reversalOfId` unique and self-referencing. Only `REVERSAL` movements may populate it, and a `REVERSAL` must populate it. The unique constraint rejects a second reversal of the same original movement before a second ledger effect can be committed. Partial reversals are not supported by this design; the brief is silent, so this full-reversal-only rule requires product confirmation.
+
+Rejected alternative: allow multiple partial reversal rows without a defined allocation/remaining-quantity rule. That would make duplicate and over-reversal prevention ambiguous.
+
+## D-24: Database-only invariants in Prisma migrations
+
+Implement the `CHECK (quantity >= 0)` constraints, append-only triggers, and any cross-column invariants that Prisma schema syntax cannot express through custom SQL in Prisma migration files. The Prisma schema is not treated as proof that these database protections exist; migrations and database inspection must establish them.
+
+Rejected alternative: rely on application validation or assume Prisma generates unsupported checks/triggers. Either leaves direct database writes or migration behavior insufficiently protected.
+
 ## D-20: Contradictions and unresolved ambiguities
 
-- The brief says adjustment and compensating reversal but lists only `/movements/adjust`; this design uses that endpoint with optional `reversalOfMovementId`.
+- The brief says adjustment and compensating reversal but lists only `/movements/adjust`; this design uses that endpoint, with `reversalOfMovementId` optional for normal adjustments and classifying the movement as `REVERSAL` when present.
 - The brief says read-only users but does not name a role; this design uses `VIEWER`.
 - The brief does not specify a low-stock threshold; the project instruction sets it to `<= 5`.
 - The brief does not specify the request-ID field location/format, error format, pagination parameters, date bounds, CSV columns, auth endpoints, or reference uniqueness; the assumptions above define a provisional contract.

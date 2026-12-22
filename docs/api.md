@@ -17,6 +17,7 @@ Success example:
   "requestId": "0d7f3c80-31dd-4e0b-9d1d-2f9d6c3c28d1",
   "movementId": "4d2e9ef9-2c84-4df1-94c7-7adf1b1c3c11",
   "action": "RECEIVE",
+  "lines": [{"warehouseId":"wh-a","productId":"p-1","signedQuantity":5,"balanceAfter":12}],
   "balances": [{"warehouseId":"wh-a","productId":"p-1","quantity":12}],
   "idempotentReplay": false
 }
@@ -66,7 +67,7 @@ Request:
 }
 ```
 
-The quantity is added to the selected warehouse.
+The quantity is added to the selected warehouse. The response line's `balanceAfter` is the stored balance immediately after this movement.
 
 ### `POST /movements/issue`
 
@@ -85,7 +86,7 @@ Request:
 }
 ```
 
-The server conditionally decrements stock and refuses the operation if it would go below zero.
+The server conditionally decrements stock and refuses the operation if it would go below zero. The response line's negative `signedQuantity` and `balanceAfter` are the historical result of the issue.
 
 ### `POST /movements/transfer`
 
@@ -105,7 +106,7 @@ Request:
 }
 ```
 
-Source and destination must differ. The response includes both resulting balances. Both sides and the ledger commit together.
+Source and destination must differ. The transaction validates exactly two lines for the same product, in distinct warehouses, with equal absolute quantities and opposite signs. The response exposes the source as the negative signed line and the destination as the positive signed line, with both locations and each stored `balanceAfter`. Both `balanceAfter` values and both balance updates commit atomically with the ledger; a retry returns the stored response snapshot rather than recalculating from current stock.
 
 ### `POST /movements/adjust`
 
@@ -126,7 +127,9 @@ Request:
 }
 ```
 
-`direction` is required. A reversal is represented as a new compensating movement and may include `reversalOfMovementId`; the referenced history row is never edited.
+`direction` is required. A normal adjustment omits `reversalOfMovementId`; providing it classifies the new movement as `REVERSAL`. The referenced history row is never edited.
+
+Inside the transaction, the original movement must exist, be a committed eligible non-`REVERSAL` movement, have no existing reversal, and be fully reversible without making any affected stock balance negative. `reversalOfMovementId` is unique: only one reversal may reference an original movement. This design assumes only full reversals are supported; partial reversals are not supported until a product decision is made. A duplicate reversal attempt returns a conflict and creates no new movement.
 
 ## Read endpoints
 
@@ -158,6 +161,7 @@ Roles: STAFF, MANAGER, VIEWER. Optional filters: `product`, `warehouse`, `from`,
       "timestamp":"2026-01-01T10:00:00Z",
       "action":"ISSUE",
       "signedQuantity":-2,
+      "balanceAfter":8,
       "reference":"SO-2001",
       "warehouseId":"wh-a",
       "sku":"SKU-001"
@@ -169,6 +173,8 @@ Roles: STAFF, MANAGER, VIEWER. Optional filters: `product`, `warehouse`, `from`,
 }
 ```
 
+Transfer history exposes the source and destination by retaining both signed lines: the negative line is the source and the positive line is the destination. Each line includes its own immutable `balanceAfter` snapshot.
+
 ### `GET /stock/export`
 
 Roles: STAFF, MANAGER, VIEWER. Accepts the same stock filters as `/stock` and returns `text/csv` for the displayed filtered balances. CSV cells are formula-injection safe.
@@ -176,3 +182,7 @@ Roles: STAFF, MANAGER, VIEWER. Accepts the same stock filters as `/stock` and re
 ## Planned supporting auth/catalogue endpoints
 
 The brief does not list authentication or catalogue endpoints, but the working prototype needs them. Planned endpoints are `POST /auth/login`, `GET/POST /products`, and `GET/POST /warehouses`; their exact public contract will be finalized in T2 without changing the six mandatory movement/stock endpoints.
+
+## Idempotency result semantics
+
+The server computes `payloadHash` deterministically from the action, authenticated actor ID, and canonical request payload. The canonical representation uses recursively sorted object keys, stable array order and compact UTF-8 JSON before SHA-256 hashing. The same `requestId` with the same hash returns the immutable `responseSnapshot` captured at the original commit, including the originally stored movement lines, transfer locations, resulting balances and `balanceAfter` values. It does not substitute the current `StockBalance` quantity. The same `requestId` with a different hash is rejected with `409 REQUEST_ID_REUSED`.

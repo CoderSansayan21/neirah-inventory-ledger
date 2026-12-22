@@ -54,6 +54,13 @@ Planned task locations:
 | RULE-05 | 4 | Standard quantities are positive integers; adjustment direction is explicit. | T3-T4 | DTO validation | Validation matrix tests | Planned |
 | RULE-06 | 4 | One transaction updates both transfer sides and balance never goes below zero. | T3 | Transfer/stock transaction service | Transfer rollback and check-constraint tests | Planned |
 | RULE-07 | 4 | Stable request IDs return the original result for the same payload and reject changed-payload reuse. | T3 | Idempotency persistence/service | Duplicate and 409 changed-payload tests | Planned |
+| RULE-08 | 4 | Store immutable `balanceAfter` on every movement line as the resulting balance immediately after that movement; duplicate replay returns the stored result, not current stock. | T3-T4 | Prisma schema/migration, movement service and response mapper | Historical snapshot and duplicate-replay tests | Planned |
+| RULE-09 | 4 | Use signed quantity as the only movement direction: positive increases stock and negative decreases stock. | T1, T3 | Prisma schema/migration and movement service | Signed-line validation and transfer-direction tests | Planned |
+| RULE-10 | 4 | Make `Movement.reversalOfId` unique and self-referencing; only REVERSAL movements may populate it; prevent duplicate reversal attempts. | T4 | Prisma schema/migration and adjustment service | Full duplicate-reversal and role tests | Planned |
+| RULE-11 | 4 | Initialize a zero StockBalance row for every product/warehouse pair and maintain rows when products or warehouses are created, so zero stock appears in low-stock queries. | T1-T2, T4 | Catalogue/warehouse services, seed and stock query | Cartesian initialization and zero-stock low-stock tests | Planned |
+| RULE-12 | 4 | Derive transfer source/destination from signed movement lines and expose both locations clearly in API responses. | T3-T4 | Transfer response mapper and movement query | Transfer response projection test | Planned |
+| RULE-13 | 4 | Compute deterministic payload hashes from action, authenticated actor ID and canonical request payload; same ID/hash replays the original stored result, different hash returns 409. | T3 | Idempotency service | Same actor/action replay and changed actor/payload tests | Planned |
+| RULE-14 | 4 | Implement nonnegative CHECK constraints, append-only triggers and unsupported cross-column invariants using custom SQL in Prisma migrations. | T1, T7 | Prisma migration SQL and migration review | Migration/trigger/check integration tests | Planned |
 
 ## Test data, acceptance and demonstration
 
