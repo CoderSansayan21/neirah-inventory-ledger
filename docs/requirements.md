@@ -1,6 +1,17 @@
 # Requirements traceability
 
-Source of truth: `docs/brief.md`. This is a P0 design artifact; all statuses are `Planned` and no application tests have been run.
+Source of truth: `docs/brief.md`. T1 setup, schema, migration, seed and reset work is implemented. Database test execution remains pending until a PostgreSQL test database is configured through `TEST_DATABASE_URL`; no result is reported as passed without running it.
+
+## T1 completion mapping
+
+| T1 deliverable | Evidence | Status |
+|---|---|---|
+| Pinned NestJS/Prisma API setup with strict TypeScript; no web app | `package.json`, `apps/api/package.json`, `apps/api/tsconfig.json`, `apps/api/src/` | Implemented |
+| Prisma schema and PostgreSQL migration constraints/triggers | `apps/api/prisma/schema.prisma`, `apps/api/prisma/migrations/202512220001_init/migration.sql` | Implemented |
+| Validated environment and example file | `apps/api/src/config/env.ts`, `.env.example` | Implemented |
+| Idempotent warehouses/products/users/balances/opening seed | `apps/api/prisma/seed.ts` | Implemented; database verification pending |
+| Local-only reset command | `apps/api/prisma/reset.ts`, `db:reset` script | Implemented |
+| Test-database seed, CHECK, append-only and reconciliation tests | `apps/api/test/database.spec.ts` | Implemented; database verification pending |
 
 Planned task locations:
 
