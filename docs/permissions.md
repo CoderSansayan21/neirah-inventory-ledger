@@ -28,5 +28,7 @@
 - A manager can perform staff actions and manager-only adjustments/reversals.
 - `POST /movements/receive`, `POST /movements/issue` and `POST /movements/transfer` enforce `STAFF` or `MANAGER` at the API guard; `VIEWER` receives HTTP 403 and unauthenticated callers receive HTTP 401.
 - Movement actors are taken from the verified JWT subject. `actorId` and `role` are not accepted as movement request fields.
+- `POST /movements/adjust` is MANAGER-only. A supplied `reversalOfMovementId` creates a full `REVERSAL` movement through the same manager-only endpoint; STAFF and VIEWER receive HTTP 403.
+- `GET /stock`, `GET /movements`, `GET /stock/export` and `GET /stock/reconciliation` are authenticated read endpoints available to STAFF, MANAGER and VIEWER.
 - No role can update or delete a committed movement. Corrections are new compensating movements.
 - API authorization is tested independently from UI visibility.

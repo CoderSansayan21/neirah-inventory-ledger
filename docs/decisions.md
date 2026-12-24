@@ -154,3 +154,21 @@ Rejected alternative: allow multiple partial reversal rows without a defined all
 Implement the `CHECK (quantity >= 0)` constraints, append-only triggers, and any cross-column invariants that Prisma schema syntax cannot express through custom SQL in Prisma migration files. The Prisma schema is not treated as proof that these database protections exist; migrations and database inspection must establish them.
 
 Rejected alternative: rely on application validation or assume Prisma generates unsupported checks/triggers. Either leaves direct database writes or migration behavior insufficiently protected.
+
+## D-25: T4 adjustment and reversal path
+
+Use the existing `MovementService` transaction for normal adjustments and full reversals. A normal adjustment converts explicit `INCREASE`/`DECREASE` direction into a signed line. A reversal locks the original movement row with `FOR UPDATE`, validates eligibility and uniqueness, derives the exact opposite of every original line, and writes a new `REVERSAL` movement with `reversalOfId`; the original rows are never edited. The same conditional balance update prevents a reversal from creating negative stock.
+
+Rejected alternative: update the original movement or add a separate reversal writer. Both would violate append-only history or create a second stock mutation path.
+
+## D-26: T4 query and export strategy
+
+Stock and movement history use database-side filters, counts and pagination. Movement history is projected from immutable movement lines, preserving one signed row per affected warehouse. CSV export reuses stock filters but deliberately omits pagination so every matching balance is exported; cells beginning with `=`, `+`, `-` or `@` receive a leading apostrophe before CSV quoting.
+
+Rejected alternative: load all stock/history rows into memory and paginate or export in application code. That would make response memory and latency scale with the entire ledger rather than the requested page.
+
+## D-27: SQL reconciliation
+
+Reconciliation aggregates `MovementLine.signedQuantity` in PostgreSQL by warehouse and product, joins that result to mutable `StockBalance`, and reports differences without correcting them. This is `O(n)` in movement lines at the database level and preserves an auditable discrepancy instead of hiding it.
+
+Rejected alternative: trust current balances or run one query per product/warehouse. The former cannot detect drift and the latter creates an N+1 reconciliation path.

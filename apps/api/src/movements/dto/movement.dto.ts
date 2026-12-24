@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsInt, IsNotEmpty, IsString, IsUUID, Min } from 'class-validator';
+import { IsEnum, IsInt, IsNotEmpty, IsOptional, IsString, IsUUID, Min } from 'class-validator';
 
 function trimString(value: unknown): unknown {
   return typeof value === 'string' ? value.trim() : value;
@@ -43,4 +43,21 @@ export class TransferMovementDto extends MovementDto {
 
   @IsUUID()
   destinationWarehouseId!: string;
+}
+
+export enum AdjustmentDirection {
+  INCREASE = 'INCREASE',
+  DECREASE = 'DECREASE',
+}
+
+export class AdjustmentMovementDto extends MovementDto {
+  @IsUUID()
+  warehouseId!: string;
+
+  @IsEnum(AdjustmentDirection)
+  direction!: AdjustmentDirection;
+
+  @IsOptional()
+  @IsUUID()
+  reversalOfMovementId?: string;
 }

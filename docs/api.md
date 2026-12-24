@@ -1,6 +1,6 @@
 # API contract
 
-All endpoints use JSON and UTC ISO-8601 timestamps. Protected endpoints require `Authorization: Bearer <JWT>`. Mutation requests require a stable `requestId` (UUID) in the body. Every response includes `requestId` in the body and `X-Request-Id` in the header. Pagination uses `page` (1-based) and `pageSize` (default 25, maximum 100).
+All endpoints use JSON and UTC ISO-8601 timestamps. Protected endpoints require `Authorization: Bearer <JWT>`. Mutation requests require a stable `requestId` (UUID) in the body. Every response includes `requestId` in the body and `X-Request-Id` in the header. Catalogue pagination uses `page` (1-based) and `pageSize` (default 25, maximum 100); T4 stock and movement queries use `page` and `limit` (default 25, maximum 100).
 
 ## Roles
 
@@ -127,15 +127,15 @@ Request:
 }
 ```
 
-`direction` is required. A normal adjustment omits `reversalOfMovementId`; providing it classifies the new movement as `REVERSAL`. The referenced history row is never edited.
+`direction` is required and is either `INCREASE` or `DECREASE`. A normal adjustment omits `reversalOfMovementId`; providing it classifies the new movement as `REVERSAL`. For a reversal, the server derives the exact opposite signed lines from the referenced movement; the original quantity and lines are never edited. The request still supplies the required product, warehouse, quantity and direction fields for validation and idempotency.
 
-Inside the transaction, the original movement must exist, be a committed eligible non-`REVERSAL` movement, have no existing reversal, and be fully reversible without making any affected stock balance negative. `reversalOfMovementId` is unique: only one reversal may reference an original movement. This design assumes only full reversals are supported; partial reversals are not supported until a product decision is made. A duplicate reversal attempt returns a conflict and creates no new movement.
+Inside the transaction, the original movement must exist, be a committed eligible `RECEIVE`, `ISSUE`, `TRANSFER` or `ADJUST` movement, have no existing reversal, and be fully reversible without making any affected stock balance negative. The original movement row is locked before validation. `reversalOfMovementId` is unique: only one reversal may reference an original movement. This design supports full reversals only; partial reversals are not supported. A duplicate reversal attempt returns `409 DUPLICATE_REVERSAL` and creates no new movement.
 
 ## Read endpoints
 
-### `GET /stock?warehouse=&sku=`
+### `GET /stock?warehouse=&sku=&lowStock=&page=&limit=`
 
-Roles: STAFF, MANAGER, VIEWER. Optional filters: `warehouse`, `sku`, `lowStock`, `page`, `pageSize`. The response includes product, warehouse, quantity and `lowStock` (`quantity <= 5`).
+Roles: STAFF, MANAGER, VIEWER. Optional filters are `warehouse` (warehouse ID or code), `sku` (case-insensitive contains), `lowStock=true|false`, `page` and `limit`. `lowStock=true` selects quantity `<= 5`; `lowStock=false` selects quantity `> 5`. Results are database-paginated and include product, warehouse, quantity, unit and `lowStock`.
 
 ```json
 {
@@ -143,14 +143,17 @@ Roles: STAFF, MANAGER, VIEWER. Optional filters: `warehouse`, `sku`, `lowStock`,
     {"warehouseId":"wh-a","warehouseCode":"A","productId":"p-1","sku":"SKU-001","quantity":5,"lowStock":true}
   ],
   "page":1,
-  "pageSize":25,
-  "total":1
+  "limit":25,
+  "total":1,
+  "totalPages":1,
+  "hasNext":false,
+  "hasPrevious":false
 }
 ```
 
-### `GET /movements`
+### `GET /movements?product=&sku=&warehouse=&from=&to=&page=&limit=`
 
-Roles: STAFF, MANAGER, VIEWER. Optional filters: `product`, `warehouse`, `from`, `to`, `action`, `page`, `pageSize`. `from`/`to` are UTC ISO-8601 bounds.
+Roles: STAFF, MANAGER, VIEWER. Optional filters are `product` (product ID or SKU), `sku`, `warehouse` (warehouse ID or code), `from`, `to`, `page` and `limit`. Dates are UTC ISO-8601; `from` is inclusive and `to` is exclusive. Results are movement-line projections, so a transfer has one negative source row and one positive destination row.
 
 ```json
 {
@@ -164,20 +167,28 @@ Roles: STAFF, MANAGER, VIEWER. Optional filters: `product`, `warehouse`, `from`,
       "balanceAfter":8,
       "reference":"SO-2001",
       "warehouseId":"wh-a",
+      "warehouseCode":"A",
       "sku":"SKU-001"
     }
   ],
   "page":1,
-  "pageSize":25,
-  "total":1
+  "limit":25,
+  "total":1,
+  "totalPages":1,
+  "hasNext":false,
+  "hasPrevious":false
 }
 ```
 
-Transfer history exposes the source and destination by retaining both signed lines: the negative line is the source and the positive line is the destination. Each line includes its own immutable `balanceAfter` snapshot.
+Each history row includes actor ID/email/role, timestamp, action, product/SKU/name, warehouse ID/code/name, signed quantity, balanceAfter, reference, reason, `reversalOfMovementId` and `reversalMovementId`. Transfer history exposes the source and destination by retaining both signed lines: the negative line is the source and the positive line is the destination. Each line includes its own immutable `balanceAfter` snapshot.
 
-### `GET /stock/export`
+### `GET /stock/export?warehouse=&sku=&lowStock=`
 
-Roles: STAFF, MANAGER, VIEWER. Accepts the same stock filters as `/stock` and returns `text/csv` for the displayed filtered balances. CSV cells are formula-injection safe.
+Roles: STAFF, MANAGER, VIEWER. Accepts the same warehouse, SKU and low-stock filters as `/stock`, ignores pagination and returns every matching balance as `text/csv`. Columns are SKU, product name, warehouse code, warehouse name, current quantity and low-stock status. Fields containing commas, quotes or newlines are RFC-style escaped; values beginning with `=`, `+`, `-` or `@` receive a leading apostrophe before CSV escaping to prevent spreadsheet formula execution.
+
+### `GET /stock/reconciliation`
+
+Roles: STAFF, MANAGER, VIEWER. Uses SQL aggregation of all signed movement lines grouped by product and warehouse, including opening, transfer, adjustment and reversal lines, then compares the expected quantity with `StockBalance.quantity`. It returns each row's `expectedQuantity`, `currentQuantity`, `difference` and `reconciled` flag, plus `discrepancyCount` and an overall `reconciled` value. It never changes balances.
 
 ## Authentication and catalogue endpoints (T2)
 
@@ -220,7 +231,7 @@ Role: MANAGER only. Request:
 
 The product and one zero-quantity `StockBalance` row for every warehouse are created in one transaction. Unknown fields and invalid values return `400 VALIDATION_ERROR`; a duplicate SKU returns `409 DUPLICATE_SKU`.
 
-The three T3 movement endpoints are implemented. Adjustments, reversals, stock history/filtering, CSV export and frontend UI remain later-task scope.
+The T3 movement endpoints and T4 adjustment, reversal, stock query, movement history, CSV export and reconciliation APIs are implemented. Frontend UI remains later-task scope.
 
 ## T3 validation and transaction behavior
 

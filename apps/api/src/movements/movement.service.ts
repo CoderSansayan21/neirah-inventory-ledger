@@ -5,6 +5,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma.service';
 import { AuthenticatedUser } from '../auth/auth.types';
 import {
+  AdjustmentDirection,
+  AdjustmentMovementDto,
   IssueMovementDto,
   ReceiveMovementDto,
   TransferMovementDto,
@@ -32,6 +34,7 @@ export interface MovementResponse {
   lines: MovementLineResponse[];
   balances: BalanceResponse[];
   idempotentReplay: boolean;
+  reversalOfMovementId?: string;
 }
 
 interface MovementInput {
@@ -43,6 +46,8 @@ interface MovementInput {
   warehouseId?: string;
   sourceWarehouseId?: string;
   destinationWarehouseId?: string;
+  direction?: AdjustmentDirection;
+  reversalOfMovementId?: string;
 }
 
 interface BalanceChange {
@@ -86,6 +91,8 @@ function payloadHash(
     quantity: input.quantity,
     reference: input.reference,
     reason: input.reason,
+    direction: input.direction,
+    reversalOfMovementId: input.reversalOfMovementId,
   };
 
   return createHash('sha256')
@@ -118,12 +125,22 @@ export class MovementService {
     return this.execute(MovementAction.TRANSFER, dto, actor);
   }
 
+  adjust(
+    dto: AdjustmentMovementDto,
+    actor: AuthenticatedUser,
+  ): Promise<MovementResponse> {
+    return this.execute(MovementAction.ADJUST, dto, actor);
+  }
+
   private async execute(
     action: MovementAction,
     input: MovementInput,
     actor: AuthenticatedUser,
   ): Promise<MovementResponse> {
-    const hash = payloadHash(action, input, actor.sub);
+    const effectiveAction = input.reversalOfMovementId
+      ? MovementAction.REVERSAL
+      : action;
+    const hash = payloadHash(effectiveAction, input, actor.sub);
 
     return this.prisma.$transaction(async (tx) => {
       // Acquire a transaction-level advisory lock for this request ID.
@@ -159,7 +176,16 @@ export class MovementService {
 
       await this.requireProduct(tx, input.productId);
 
-      const changes = this.changesFor(action, input);
+      const reversal = input.reversalOfMovementId
+        ? await this.loadReversalTarget(tx, input.reversalOfMovementId, input.productId)
+        : undefined;
+      const changes = reversal
+        ? reversal.lines.map((line) => ({
+            warehouseId: line.warehouseId,
+            productId: line.productId,
+            signedQuantity: -line.signedQuantity,
+          }))
+        : this.changesFor(action, input);
 
       await this.requireWarehouses(
         tx,
@@ -208,7 +234,7 @@ export class MovementService {
       const response: MovementResponse = {
         requestId: input.requestId,
         movementId,
-        action,
+        action: effectiveAction,
         lines,
         balances: changes.map(
           (change) =>
@@ -218,17 +244,21 @@ export class MovementService {
         ),
         idempotentReplay: false,
       };
+      if (input.reversalOfMovementId) {
+        response.reversalOfMovementId = input.reversalOfMovementId;
+      }
 
       // Create the movement and its lines inside the same transaction.
       await tx.movement.create({
         data: {
           id: movementId,
-          action,
+          action: effectiveAction,
           actorId: actor.sub,
           requestId: input.requestId,
           payloadHash: hash,
           reference: input.reference,
           reason: input.reason,
+          reversalOfId: input.reversalOfMovementId,
           responseSnapshot: response as unknown as Prisma.InputJsonValue,
         },
       });
@@ -267,12 +297,40 @@ export class MovementService {
       {
         warehouseId: input.warehouseId!,
         productId: input.productId,
-        signedQuantity:
-          action === MovementAction.ISSUE
-            ? -input.quantity
-            : input.quantity,
+        signedQuantity: action === MovementAction.ISSUE || input.direction === AdjustmentDirection.DECREASE
+          ? -input.quantity
+          : input.quantity,
       },
     ];
+  }
+
+  private async loadReversalTarget(
+    tx: TransactionClient,
+    movementId: string,
+    productId: string,
+  ) {
+    await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM "movements" WHERE id = ${movementId}::uuid FOR UPDATE
+    `;
+    const movement = await tx.movement.findUnique({
+      where: { id: movementId },
+      include: {
+        lines: true,
+        reversal: { select: { id: true } },
+      },
+    });
+    if (!movement) throw new NotFoundException('Movement not found.');
+    const eligibleActions: MovementAction[] = [MovementAction.RECEIVE, MovementAction.ISSUE, MovementAction.TRANSFER, MovementAction.ADJUST];
+    if (!eligibleActions.includes(movement.action)) {
+      throw new ConflictException({ code: 'REVERSAL_NOT_ALLOWED', message: 'This movement cannot be reversed.' });
+    }
+    if (movement.reversal) {
+      throw new ConflictException({ code: 'DUPLICATE_REVERSAL', message: 'This movement has already been reversed.' });
+    }
+    if (movement.lines.length === 0 || movement.lines.some((line) => line.productId !== productId)) {
+      throw new ConflictException({ code: 'REVERSAL_TARGET_MISMATCH', message: 'The reversal target does not match the request product.' });
+    }
+    return movement;
   }
 
   private async requireProduct(
