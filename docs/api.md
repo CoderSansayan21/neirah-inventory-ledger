@@ -179,9 +179,48 @@ Transfer history exposes the source and destination by retaining both signed lin
 
 Roles: STAFF, MANAGER, VIEWER. Accepts the same stock filters as `/stock` and returns `text/csv` for the displayed filtered balances. CSV cells are formula-injection safe.
 
-## Planned supporting auth/catalogue endpoints
+## Authentication and catalogue endpoints (T2)
 
-The brief does not list authentication or catalogue endpoints, but the working prototype needs them. Planned endpoints are `POST /auth/login`, `GET/POST /products`, and `GET/POST /warehouses`; their exact public contract will be finalized in T2 without changing the six mandatory movement/stock endpoints.
+All routes below except `POST /auth/login` require `Authorization: Bearer <JWT>`. JWTs are HS256-signed with `JWT_SECRET` and include an expiry from `JWT_EXPIRES_IN` (for example, `1h`). Passwords and tokens are never written to logs.
+
+### `POST /auth/login`
+
+Public route. Verifies the bcrypt password hash and returns a token and safe user projection:
+
+```json
+{
+  "requestId":"0d7f3c80-31dd-4e0b-9d1d-2f9d6c3c28d1",
+  "accessToken":"<JWT>",
+  "expiresIn":3600,
+  "user":{"sub":"<uuid>","email":"manager@example.test","role":"MANAGER"}
+}
+```
+
+Invalid credentials return `401 UNAUTHENTICATED`.
+
+### `GET /auth/me`
+
+Returns the authenticated user projection. Invalid or expired tokens return `401 UNAUTHENTICATED`.
+
+### `GET /warehouses?page=1&pageSize=25`
+
+Roles: STAFF, MANAGER, VIEWER. Returns `{ requestId, items, page, pageSize, total }`, ordered by warehouse code.
+
+### `GET /products?sku=SKU-001&page=1&pageSize=25`
+
+Roles: STAFF, MANAGER, VIEWER. `sku` is an optional case-insensitive contains search. Returns `{ requestId, items, page, pageSize, total }`.
+
+### `POST /products`
+
+Role: MANAGER only. Request:
+
+```json
+{"sku":"SKU-NEW","name":"New Product","unit":"each"}
+```
+
+The product and one zero-quantity `StockBalance` row for every warehouse are created in one transaction. Unknown fields and invalid values return `400 VALIDATION_ERROR`; a duplicate SKU returns `409 DUPLICATE_SKU`.
+
+There are no movement endpoints in T2; movement routes remain T3 scope.
 
 ## Idempotency result semantics
 

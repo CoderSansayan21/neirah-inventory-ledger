@@ -131,7 +131,7 @@ async function main(): Promise<void> {
   const prisma = new PrismaClient({ datasources: { db: { url: env.DATABASE_URL } } });
   try {
     await seedDatabase(prisma);
-    console.log('Seed completed. Demo password:', DEMO_PASSWORD);
+    console.log('Seed completed.');
   } finally {
     await prisma.$disconnect();
   }

@@ -17,7 +17,8 @@
 | Create compensating reversal | No | Yes | No |
 | Edit/delete a movement | No | No | No |
 | Edit stock balance directly | No | No | No |
-| Manage catalogue/warehouses | Planned T2 policy; seed/admin-only | Planned T2 policy; seed/admin-only | No |
+| Create products | No | Yes | No |
+| Read catalogue/warehouses | Yes | Yes | Yes |
 
 ## Authorization rules
 
