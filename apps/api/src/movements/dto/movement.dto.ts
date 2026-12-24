@@ -1,5 +1,7 @@
 import { Transform } from 'class-transformer';
-import { IsEnum, IsInt, IsNotEmpty, IsOptional, IsString, IsUUID, Min } from 'class-validator';
+import { Allow, IsInt, IsNotEmpty, IsOptional, IsString, IsUUID, Max, Min } from 'class-validator';
+
+export const MAX_MOVEMENT_QUANTITY = 2_147_483_647;
 
 function trimString(value: unknown): unknown {
   return typeof value === 'string' ? value.trim() : value;
@@ -14,6 +16,7 @@ export class MovementDto {
 
   @IsInt()
   @Min(1)
+  @Max(MAX_MOVEMENT_QUANTITY)
   quantity!: number;
 
   @Transform(({ value }) => trimString(value))
@@ -51,11 +54,11 @@ export enum AdjustmentDirection {
 }
 
 export class AdjustmentMovementDto extends MovementDto {
-  @IsUUID()
+  @Allow()
   warehouseId!: string;
 
-  @IsEnum(AdjustmentDirection)
-  direction!: AdjustmentDirection;
+  @Allow()
+  direction?: AdjustmentDirection;
 
   @IsOptional()
   @IsUUID()

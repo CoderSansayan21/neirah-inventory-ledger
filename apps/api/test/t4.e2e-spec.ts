@@ -64,6 +64,13 @@ describe('T4 adjustments, reversals, stock, history, CSV and reconciliation', ()
     };
   }
 
+  function reversalBody(f: { productId: string; warehouseA: string }, movementId: string, quantity: number) {
+    const body = { ...adjustmentBody(f, 'INCREASE', quantity), reversalOfMovementId: movementId };
+    delete (body as { warehouseId?: string }).warehouseId;
+    delete (body as { direction?: string }).direction;
+    return body;
+  }
+
   beforeAll(async () => {
     process.env.JWT_EXPIRES_IN ??= '1h';
     prisma = new PrismaClient({ datasources: { db: { url: testDatabaseUrl } } });
@@ -136,13 +143,111 @@ describe('T4 adjustments, reversals, stock, history, CSV and reconciliation', ()
     expect(await prisma.movement.count()).toBe(beforeCount);
   });
 
+  it('rejects missing normal-adjustment direction or warehouseId with unchanged state', async () => {
+    const f = await fixture();
+    const beforeBalance = await prisma.stockBalance.findUniqueOrThrow({ where: { warehouseId_productId: { warehouseId: f.warehouseA, productId: f.productId } } });
+    const beforeMovements = await prisma.movement.count();
+    const missingDirection = adjustmentBody(f, 'INCREASE');
+    delete (missingDirection as { direction?: string }).direction;
+    const missingWarehouse = adjustmentBody(f, 'INCREASE');
+    delete (missingWarehouse as { warehouseId?: string }).warehouseId;
+    for (const body of [missingDirection, missingWarehouse]) {
+      const result = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify(body) });
+      expect(result.status).toBe(400);
+    }
+    expect(await prisma.movement.count()).toBe(beforeMovements);
+    expect((await prisma.stockBalance.findUniqueOrThrow({ where: { warehouseId_productId: { warehouseId: f.warehouseA, productId: f.productId } } })).quantity).toBe(beforeBalance.quantity);
+  });
+
+  it('rejects reversal direction, warehouse and quantity mismatches without changing state', async () => {
+    const f = await fixture();
+    const issue = await request('/movements/issue', { ...auth(staffToken), method: 'POST', body: JSON.stringify({ requestId: randomUUID(), productId: f.productId, warehouseId: f.warehouseA, quantity: 2, reference: 'T4-REV-VALIDATION', reason: 'Issue for validation' }) });
+    const target = issue.body.movementId as string;
+    const validBase = { ...adjustmentBody(f, 'INCREASE', 2), reversalOfMovementId: target };
+    const withWarehouse = { ...validBase };
+    delete (withWarehouse as { direction?: string }).direction;
+    const withDirection = { ...validBase };
+    delete (withDirection as { warehouseId?: string }).warehouseId;
+    const wrongQuantity = { ...validBase, quantity: 1 };
+    for (const body of [withWarehouse, withDirection, wrongQuantity]) {
+      const result = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify({ ...body, requestId: randomUUID() }) });
+      expect(result.status).toBe(400);
+    }
+    expect(await prisma.movement.count({ where: { action: 'REVERSAL' } })).toBe(0);
+    expect((await prisma.stockBalance.findUniqueOrThrow({ where: { warehouseId_productId: { warehouseId: f.warehouseA, productId: f.productId } } })).quantity).toBe(8);
+
+    const validReversal = { ...validBase };
+    delete (validReversal as { warehouseId?: string }).warehouseId;
+    delete (validReversal as { direction?: string }).direction;
+    const valid = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify(validReversal) });
+    expect(valid.status).toBe(201);
+    const replayWithReversalField = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify({ ...validReversal, warehouseId: f.warehouseA }) });
+    expect(replayWithReversalField.status).toBe(409);
+    expect(replayWithReversalField.body.code).toBe('REQUEST_ID_REUSED');
+    expect(await prisma.movement.count({ where: { action: 'REVERSAL' } })).toBe(1);
+  });
+
+  it('rejects quantities above the PostgreSQL integer limit for every movement endpoint', async () => {
+    const f = await fixture();
+    const tooLarge = 2_147_483_648;
+    const beforeMovements = await prisma.movement.count();
+    const beforeBalances = await prisma.stockBalance.findMany({ where: { productId: f.productId }, orderBy: { warehouseId: 'asc' } });
+    const requests: Array<[string, Record<string, unknown>]> = [
+      ['/movements/receive', { requestId: randomUUID(), productId: f.productId, warehouseId: f.warehouseA, quantity: tooLarge, reference: 'T4-OVERFLOW-RECEIVE', reason: 'Invalid quantity' }],
+      ['/movements/issue', { requestId: randomUUID(), productId: f.productId, warehouseId: f.warehouseA, quantity: tooLarge, reference: 'T4-OVERFLOW-ISSUE', reason: 'Invalid quantity' }],
+      ['/movements/transfer', { requestId: randomUUID(), productId: f.productId, sourceWarehouseId: f.warehouseA, destinationWarehouseId: f.warehouseB, quantity: tooLarge, reference: 'T4-OVERFLOW-TRANSFER', reason: 'Invalid quantity' }],
+      ['/movements/adjust', { requestId: randomUUID(), productId: f.productId, warehouseId: f.warehouseA, quantity: tooLarge, direction: 'INCREASE', reference: 'T4-OVERFLOW-ADJUST', reason: 'Invalid quantity' }],
+    ];
+    for (const [path, body] of requests) {
+      const result = await request(path, { ...auth(managerToken), method: 'POST', body: JSON.stringify(body) });
+      expect(result.status).toBe(400);
+    }
+    expect(await prisma.movement.count()).toBe(beforeMovements);
+    expect(await prisma.stockBalance.findMany({ where: { productId: f.productId }, orderBy: { warehouseId: 'asc' } })).toEqual(beforeBalances);
+  });
+
+  it('rejects an increase that would overflow the PostgreSQL integer balance', async () => {
+    const f = await fixture();
+    await prisma.stockBalance.update({ where: { warehouseId_productId: { warehouseId: f.warehouseA, productId: f.productId } }, data: { quantity: 2_147_483_647 } });
+    const beforeMovements = await prisma.movement.count();
+    const result = await request('/movements/receive', { ...auth(staffToken), method: 'POST', body: JSON.stringify({ requestId: randomUUID(), productId: f.productId, warehouseId: f.warehouseA, quantity: 1, reference: 'T4-BALANCE-OVERFLOW', reason: 'Should be rejected' }) });
+    expect(result.status).toBe(400);
+    expect(await prisma.movement.count()).toBe(beforeMovements);
+    expect((await prisma.stockBalance.findUniqueOrThrow({ where: { warehouseId_productId: { warehouseId: f.warehouseA, productId: f.productId } } })).quantity).toBe(2_147_483_647);
+  });
+
+  it('atomically rejects the concurrent positive increment that would overflow the balance', async () => {
+    const f = await fixture();
+    await prisma.stockBalance.update({
+      where: { warehouseId_productId: { warehouseId: f.warehouseA, productId: f.productId } },
+      data: { quantity: 2_147_483_646 },
+    });
+    const beforeMovements = await prisma.movement.count();
+    const beforeMovementLines = await prisma.movementLine.count();
+    const body = (reference: string) => ({
+      requestId: randomUUID(), productId: f.productId, warehouseId: f.warehouseA, quantity: 1,
+      reference, reason: 'Concurrent integer-boundary receive',
+    });
+
+    const results = await Promise.all([
+      request('/movements/receive', { ...auth(staffToken), method: 'POST', body: JSON.stringify(body('T4-CONCURRENT-OVERFLOW-A')) }),
+      request('/movements/receive', { ...auth(staffToken), method: 'POST', body: JSON.stringify(body('T4-CONCURRENT-OVERFLOW-B')) }),
+    ]);
+
+    expect(results.filter((result) => result.status === 201)).toHaveLength(1);
+    expect(results.filter((result) => result.status === 400)).toHaveLength(1);
+    expect((await prisma.stockBalance.findUniqueOrThrow({ where: { warehouseId_productId: { warehouseId: f.warehouseA, productId: f.productId } } })).quantity).toBe(2_147_483_647);
+    expect(await prisma.movement.count()).toBe(beforeMovements + 1);
+    expect(await prisma.movementLine.count()).toBe(beforeMovementLines + 1);
+  });
+
   it('reverses issue and receive movements once without editing originals', async () => {
     const f = await fixture();
     const issueBody = { requestId: randomUUID(), productId: f.productId, warehouseId: f.warehouseA, quantity: 2, reference: 'T4-ISSUE', reason: 'Issue before reversal' };
     const issue = await request('/movements/issue', { ...auth(staffToken), method: 'POST', body: JSON.stringify(issueBody) });
     const original = await prisma.movement.findUniqueOrThrow({ where: { id: issue.body.movementId as string }, include: { lines: true } });
     const originalLine = original.lines[0];
-    const reverseBody = { ...adjustmentBody(f, 'INCREASE', 2), reversalOfMovementId: original.id, reference: 'T4-REVERSE-ISSUE', reason: 'Restore issued stock' };
+    const reverseBody = { ...reversalBody(f, original.id, 2), reference: 'T4-REVERSE-ISSUE', reason: 'Restore issued stock' };
     const reversed = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify(reverseBody) });
     expect(reversed.status).toBe(201);
     expect(reversed.body.action).toBe('REVERSAL');
@@ -159,7 +264,7 @@ describe('T4 adjustments, reversals, stock, history, CSV and reconciliation', ()
 
     const receiveBody = { ...adjustmentBody(f, 'INCREASE', 3), reference: 'T4-RECEIVE-REVERSAL', reason: 'Receive before reversal' };
     const received = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify(receiveBody) });
-    const receivedReversal = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify({ ...adjustmentBody(f, 'DECREASE', 3), reversalOfMovementId: received.body.movementId, reference: 'T4-REVERSE-RECEIVE', reason: 'Undo received stock' }) });
+    const receivedReversal = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify({ ...reversalBody(f, received.body.movementId as string, 3), reference: 'T4-REVERSE-RECEIVE', reason: 'Undo received stock' }) });
     expect(receivedReversal.status).toBe(201);
     expect((receivedReversal.body.lines as Array<Record<string, unknown>>)[0].signedQuantity).toBe(-3);
     expect((await prisma.stockBalance.findUniqueOrThrow({ where: { warehouseId_productId: { warehouseId: f.warehouseA, productId: f.productId } } })).quantity).toBe(10);
@@ -170,7 +275,7 @@ describe('T4 adjustments, reversals, stock, history, CSV and reconciliation', ()
     const transferBody = { requestId: randomUUID(), productId: f.productId, sourceWarehouseId: f.warehouseA, destinationWarehouseId: f.warehouseB, quantity: 4, reference: 'T4-TRANSFER', reason: 'Transfer before reversal' };
     const transfer = await request('/movements/transfer', { ...auth(staffToken), method: 'POST', body: JSON.stringify(transferBody) });
     const transferId = transfer.body.movementId as string;
-    const reversal = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify({ ...adjustmentBody(f, 'DECREASE', 4), reversalOfMovementId: transferId, reference: 'T4-REVERSE-TRANSFER', reason: 'Restore transfer balances' }) });
+    const reversal = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify({ ...reversalBody(f, transferId, 4), reference: 'T4-REVERSE-TRANSFER', reason: 'Restore transfer balances' }) });
     expect(reversal.status).toBe(201);
     const balances = await prisma.stockBalance.findMany({ where: { productId: f.productId }, orderBy: { warehouseId: 'asc' } });
     expect(balances.map((row) => row.quantity).sort((left, right) => left - right)).toEqual([3, 10]);
@@ -181,7 +286,7 @@ describe('T4 adjustments, reversals, stock, history, CSV and reconciliation', ()
     const receive = await request('/movements/receive', { ...auth(staffToken), method: 'POST', body: JSON.stringify({ requestId: randomUUID(), productId: second.productId, warehouseId: second.warehouseA, quantity: 5, reference: 'T4-RECEIVE', reason: 'Receive before failed reversal' }) });
     await request('/movements/issue', { ...auth(staffToken), method: 'POST', body: JSON.stringify({ requestId: randomUUID(), productId: second.productId, warehouseId: second.warehouseA, quantity: 13, reference: 'T4-CONSUME', reason: 'Consume received stock' }) });
     const before = await prisma.stockBalance.findUniqueOrThrow({ where: { warehouseId_productId: { warehouseId: second.warehouseA, productId: second.productId } } });
-    const failed = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify({ ...adjustmentBody(second, 'DECREASE', 5), reversalOfMovementId: receive.body.movementId, reference: 'T4-FAILED-REVERSAL', reason: 'Should fail' }) });
+    const failed = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify({ ...reversalBody(second, receive.body.movementId as string, 5), reference: 'T4-FAILED-REVERSAL', reason: 'Should fail' }) });
     expect(failed.status).toBe(409);
     expect(failed.body.code).toBe('INSUFFICIENT_STOCK');
     expect((await prisma.stockBalance.findUniqueOrThrow({ where: { warehouseId_productId: { warehouseId: second.warehouseA, productId: second.productId } } })).quantity).toBe(before.quantity);
@@ -191,7 +296,7 @@ describe('T4 adjustments, reversals, stock, history, CSV and reconciliation', ()
   it('replays reversals idempotently', async () => {
     const f = await fixture();
     const issue = await request('/movements/issue', { ...auth(staffToken), method: 'POST', body: JSON.stringify({ requestId: randomUUID(), productId: f.productId, warehouseId: f.warehouseA, quantity: 1, reference: 'T4-ISSUE', reason: 'Issue for replay' }) });
-    const body = { ...adjustmentBody(f, 'INCREASE', 1), reversalOfMovementId: issue.body.movementId, reference: 'T4-REPLAY', reason: 'Replay reversal' };
+    const body = { ...reversalBody(f, issue.body.movementId as string, 1), reference: 'T4-REPLAY', reason: 'Replay reversal' };
     const first = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify(body) });
     const second = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify(body) });
     expect(first.status).toBe(201); expect(second.status).toBe(201);
@@ -218,7 +323,7 @@ describe('T4 adjustments, reversals, stock, history, CSV and reconciliation', ()
     const transfer = await request('/movements/transfer', { ...auth(staffToken), method: 'POST', body: JSON.stringify({ requestId: randomUUID(), productId: f.productId, sourceWarehouseId: f.warehouseA, destinationWarehouseId: f.warehouseB, quantity: 1, reference: 'H-TRANSFER', reason: 'History transfer' }) });
     expect([receive, issue, transfer].every((result) => result.status === 201)).toBe(true);
     const adjustment = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify({ requestId: randomUUID(), productId: f.productId, warehouseId: f.warehouseA, quantity: 2, direction: 'INCREASE', reference: 'H-ADJUST', reason: 'History adjustment' }) });
-    const adjustmentReversal = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify({ requestId: randomUUID(), productId: f.productId, warehouseId: f.warehouseA, quantity: 2, direction: 'DECREASE', reversalOfMovementId: adjustment.body.movementId, reference: 'H-REVERSAL', reason: 'History reversal' }) });
+    const adjustmentReversal = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify({ ...reversalBody(f, adjustment.body.movementId as string, 2), reference: 'H-REVERSAL', reason: 'History reversal' }) });
     expect(adjustment.status).toBe(201); expect(adjustmentReversal.status).toBe(201);
     const historyResults = await Promise.all([staffToken, managerToken, viewerToken].map((token) => request('/movements?product=SKU-001&warehouse=A&limit=100', { headers: { authorization: `Bearer ${token}` } })));
     expect(historyResults.every((result) => result.status === 200)).toBe(true);

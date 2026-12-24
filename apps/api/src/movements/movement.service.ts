@@ -1,5 +1,5 @@
 
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { MovementAction, Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma.service';
@@ -8,6 +8,7 @@ import {
   AdjustmentDirection,
   AdjustmentMovementDto,
   IssueMovementDto,
+  MAX_MOVEMENT_QUANTITY,
   ReceiveMovementDto,
   TransferMovementDto,
 } from './dto/movement.dto';
@@ -75,6 +76,8 @@ function canonicalize(value: unknown): unknown {
 function canonicalJson(value: unknown): string {
   return JSON.stringify(canonicalize(value));
 }
+
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function payloadHash(
   action: MovementAction,
@@ -174,11 +177,21 @@ export class MovementService {
         };
       }
 
+      if (input.reversalOfMovementId && (input.warehouseId !== undefined || input.direction !== undefined)) {
+        throw new BadRequestException('Reversal requests must not include warehouseId or direction.');
+      }
+      if (!input.reversalOfMovementId) {
+        this.validateNormalAdjustment(action, input);
+      }
+
       await this.requireProduct(tx, input.productId);
 
       const reversal = input.reversalOfMovementId
         ? await this.loadReversalTarget(tx, input.reversalOfMovementId, input.productId)
         : undefined;
+      if (reversal && input.quantity !== Math.abs(reversal.lines[0].signedQuantity)) {
+        throw new BadRequestException('Reversal quantity must equal the original movement line quantity.');
+      }
       const changes = reversal
         ? reversal.lines.map((line) => ({
             warehouseId: line.warehouseId,
@@ -304,6 +317,16 @@ export class MovementService {
     ];
   }
 
+  private validateNormalAdjustment(action: MovementAction, input: MovementInput): void {
+    if (action !== MovementAction.ADJUST) return;
+    if (!input.warehouseId || !uuidPattern.test(input.warehouseId)) {
+      throw new BadRequestException('warehouseId is required and must be a UUID.');
+    }
+    if (!input.direction || !Object.values(AdjustmentDirection).includes(input.direction)) {
+      throw new BadRequestException('direction is required and must be INCREASE or DECREASE.');
+    }
+  }
+
   private async loadReversalTarget(
     tx: TransactionClient,
     movementId: string,
@@ -374,6 +397,8 @@ export class MovementService {
       },
     };
 
+    const current = await tx.stockBalance.findUnique({ where });
+    if (!current) throw new NotFoundException('Stock balance not found.');
     const result =
       change.signedQuantity < 0
         ? await tx.stockBalance.updateMany({
@@ -394,6 +419,9 @@ export class MovementService {
             where: {
               warehouseId: change.warehouseId,
               productId: change.productId,
+              quantity: {
+                lte: MAX_MOVEMENT_QUANTITY - change.signedQuantity,
+              },
             },
             data: {
               quantity: {
@@ -403,10 +431,8 @@ export class MovementService {
           });
 
     if (result.count !== 1) {
-      const current = await tx.stockBalance.findUnique({ where });
-
-      if (!current) {
-        throw new NotFoundException('Stock balance not found.');
+      if (change.signedQuantity > 0) {
+        throw new BadRequestException('Quantity would exceed the PostgreSQL integer balance limit.');
       }
 
       throw new ConflictException({
