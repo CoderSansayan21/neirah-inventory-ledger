@@ -1,0 +1,383 @@
+
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { MovementAction, Prisma } from '@prisma/client';
+import { createHash, randomUUID } from 'node:crypto';
+import { PrismaService } from '../prisma.service';
+import { AuthenticatedUser } from '../auth/auth.types';
+import {
+  IssueMovementDto,
+  ReceiveMovementDto,
+  TransferMovementDto,
+} from './dto/movement.dto';
+
+type TransactionClient = Prisma.TransactionClient;
+
+export interface MovementLineResponse {
+  warehouseId: string;
+  productId: string;
+  signedQuantity: number;
+  balanceAfter: number;
+}
+
+export interface BalanceResponse {
+  warehouseId: string;
+  productId: string;
+  quantity: number;
+}
+
+export interface MovementResponse {
+  requestId: string;
+  movementId: string;
+  action: MovementAction;
+  lines: MovementLineResponse[];
+  balances: BalanceResponse[];
+  idempotentReplay: boolean;
+}
+
+interface MovementInput {
+  requestId: string;
+  productId: string;
+  quantity: number;
+  reference: string;
+  reason: string;
+  warehouseId?: string;
+  sourceWarehouseId?: string;
+  destinationWarehouseId?: string;
+}
+
+interface BalanceChange {
+  warehouseId: string;
+  productId: string;
+  signedQuantity: number;
+}
+
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalize);
+  }
+
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, child]) => [key, canonicalize(child)]),
+    );
+  }
+
+  return value;
+}
+
+function canonicalJson(value: unknown): string {
+  return JSON.stringify(canonicalize(value));
+}
+
+function payloadHash(
+  action: MovementAction,
+  input: MovementInput,
+  actorId: string,
+): string {
+  const businessPayload = {
+    action,
+    actorId,
+    productId: input.productId,
+    warehouseId: input.warehouseId,
+    sourceWarehouseId: input.sourceWarehouseId,
+    destinationWarehouseId: input.destinationWarehouseId,
+    quantity: input.quantity,
+    reference: input.reference,
+    reason: input.reason,
+  };
+
+  return createHash('sha256')
+    .update(canonicalJson(businessPayload), 'utf8')
+    .digest('hex');
+}
+
+@Injectable()
+export class MovementService {
+  constructor(private readonly prisma: PrismaService) {}
+
+  receive(
+    dto: ReceiveMovementDto,
+    actor: AuthenticatedUser,
+  ): Promise<MovementResponse> {
+    return this.execute(MovementAction.RECEIVE, dto, actor);
+  }
+
+  issue(
+    dto: IssueMovementDto,
+    actor: AuthenticatedUser,
+  ): Promise<MovementResponse> {
+    return this.execute(MovementAction.ISSUE, dto, actor);
+  }
+
+  transfer(
+    dto: TransferMovementDto,
+    actor: AuthenticatedUser,
+  ): Promise<MovementResponse> {
+    return this.execute(MovementAction.TRANSFER, dto, actor);
+  }
+
+  private async execute(
+    action: MovementAction,
+    input: MovementInput,
+    actor: AuthenticatedUser,
+  ): Promise<MovementResponse> {
+    const hash = payloadHash(action, input, actor.sub);
+
+    return this.prisma.$transaction(async (tx) => {
+      // Acquire a transaction-level advisory lock for this request ID.
+      // The outer SELECT returns an integer instead of PostgreSQL's void type.
+      await tx.$queryRaw<Array<{ locked: number }>>`
+        SELECT 1 AS locked
+        FROM (
+          SELECT pg_advisory_xact_lock(
+            hashtextextended(${input.requestId}, 0)
+          )
+        ) AS request_lock
+      `;
+
+      // Check whether this request ID has already been processed.
+      const existing = await tx.movement.findUnique({
+        where: { requestId: input.requestId },
+      });
+
+      if (existing) {
+        if (existing.payloadHash !== hash) {
+          throw new ConflictException({
+            code: 'REQUEST_ID_REUSED',
+            message: 'Request ID was already used with a different payload.',
+          });
+        }
+
+        // Return the original result and explicitly mark it as a replay.
+        return {
+          ...(existing.responseSnapshot as unknown as MovementResponse),
+          idempotentReplay: true,
+        };
+      }
+
+      await this.requireProduct(tx, input.productId);
+
+      const changes = this.changesFor(action, input);
+
+      await this.requireWarehouses(
+        tx,
+        changes.map((change) => change.warehouseId),
+      );
+
+      if (
+        action === MovementAction.TRANSFER &&
+        input.sourceWarehouseId === input.destinationWarehouseId
+      ) {
+        throw new ConflictException({
+          code: 'SAME_WAREHOUSE',
+          message: 'Transfer source and destination must be different warehouses.',
+        });
+      }
+
+      // Apply balance changes in deterministic order to reduce deadlock risk.
+      const sortedChanges = [...changes].sort((left, right) =>
+        `${left.warehouseId}:${left.productId}`.localeCompare(
+          `${right.warehouseId}:${right.productId}`,
+        ),
+      );
+
+      const balances = new Map<string, BalanceResponse>();
+
+      for (const change of sortedChanges) {
+        const balance = await this.applyBalanceChange(tx, change);
+
+        balances.set(
+          this.balanceKey(change.warehouseId, change.productId),
+          balance,
+        );
+      }
+
+      const movementId = randomUUID();
+
+      const lines: MovementLineResponse[] = changes.map((change) => ({
+        warehouseId: change.warehouseId,
+        productId: change.productId,
+        signedQuantity: change.signedQuantity,
+        balanceAfter: balances.get(
+          this.balanceKey(change.warehouseId, change.productId),
+        )!.quantity,
+      }));
+
+      const response: MovementResponse = {
+        requestId: input.requestId,
+        movementId,
+        action,
+        lines,
+        balances: changes.map(
+          (change) =>
+            balances.get(
+              this.balanceKey(change.warehouseId, change.productId),
+            )!,
+        ),
+        idempotentReplay: false,
+      };
+
+      // Create the movement and its lines inside the same transaction.
+      await tx.movement.create({
+        data: {
+          id: movementId,
+          action,
+          actorId: actor.sub,
+          requestId: input.requestId,
+          payloadHash: hash,
+          reference: input.reference,
+          reason: input.reason,
+          responseSnapshot: response as unknown as Prisma.InputJsonValue,
+        },
+      });
+
+      await tx.movementLine.createMany({
+        data: lines.map((line) => ({
+          movementId,
+          ...line,
+        })),
+      });
+
+      return response;
+    });
+  }
+
+  private changesFor(
+    action: MovementAction,
+    input: MovementInput,
+  ): BalanceChange[] {
+    if (action === MovementAction.TRANSFER) {
+      return [
+        {
+          warehouseId: input.sourceWarehouseId!,
+          productId: input.productId,
+          signedQuantity: -input.quantity,
+        },
+        {
+          warehouseId: input.destinationWarehouseId!,
+          productId: input.productId,
+          signedQuantity: input.quantity,
+        },
+      ];
+    }
+
+    return [
+      {
+        warehouseId: input.warehouseId!,
+        productId: input.productId,
+        signedQuantity:
+          action === MovementAction.ISSUE
+            ? -input.quantity
+            : input.quantity,
+      },
+    ];
+  }
+
+  private async requireProduct(
+    tx: TransactionClient,
+    productId: string,
+  ): Promise<void> {
+    const product = await tx.product.findUnique({
+      where: { id: productId },
+      select: { id: true },
+    });
+
+    if (!product) {
+      throw new NotFoundException('Product not found.');
+    }
+  }
+
+  private async requireWarehouses(
+    tx: TransactionClient,
+    warehouseIds: string[],
+  ): Promise<void> {
+    const uniqueIds = [...new Set(warehouseIds)];
+
+    const warehouses = await tx.warehouse.findMany({
+      where: { id: { in: uniqueIds } },
+      select: { id: true },
+    });
+
+    if (warehouses.length !== uniqueIds.length) {
+      throw new NotFoundException('Warehouse not found.');
+    }
+  }
+
+  private async applyBalanceChange(
+    tx: TransactionClient,
+    change: BalanceChange,
+  ): Promise<BalanceResponse> {
+    const where = {
+      warehouseId_productId: {
+        warehouseId: change.warehouseId,
+        productId: change.productId,
+      },
+    };
+
+    const result =
+      change.signedQuantity < 0
+        ? await tx.stockBalance.updateMany({
+            where: {
+              warehouseId: change.warehouseId,
+              productId: change.productId,
+              quantity: {
+                gte: Math.abs(change.signedQuantity),
+              },
+            },
+            data: {
+              quantity: {
+                decrement: Math.abs(change.signedQuantity),
+              },
+            },
+          })
+        : await tx.stockBalance.updateMany({
+            where: {
+              warehouseId: change.warehouseId,
+              productId: change.productId,
+            },
+            data: {
+              quantity: {
+                increment: change.signedQuantity,
+              },
+            },
+          });
+
+    if (result.count !== 1) {
+      const current = await tx.stockBalance.findUnique({ where });
+
+      if (!current) {
+        throw new NotFoundException('Stock balance not found.');
+      }
+
+      throw new ConflictException({
+        code: 'INSUFFICIENT_STOCK',
+        message: 'Available quantity is less than requested quantity.',
+        details: {
+          available: current.quantity,
+          requested: Math.abs(change.signedQuantity),
+        },
+      });
+    }
+
+    const balance = await tx.stockBalance.findUnique({ where });
+
+    if (!balance) {
+      throw new NotFoundException('Stock balance not found.');
+    }
+
+    return {
+      warehouseId: balance.warehouseId,
+      productId: balance.productId,
+      quantity: balance.quantity,
+    };
+  }
+
+  private balanceKey(
+    warehouseId: string,
+    productId: string,
+  ): string {
+    return `${warehouseId}:${productId}`;
+  }
+}

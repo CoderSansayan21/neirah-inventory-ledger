@@ -26,5 +26,7 @@
 - A viewer can read and export but cannot invoke any stock mutation.
 - A staff user can receive, issue and transfer but cannot adjust or reverse.
 - A manager can perform staff actions and manager-only adjustments/reversals.
+- `POST /movements/receive`, `POST /movements/issue` and `POST /movements/transfer` enforce `STAFF` or `MANAGER` at the API guard; `VIEWER` receives HTTP 403 and unauthenticated callers receive HTTP 401.
+- Movement actors are taken from the verified JWT subject. `actorId` and `role` are not accepted as movement request fields.
 - No role can update or delete a committed movement. Corrections are new compensating movements.
 - API authorization is tested independently from UI visibility.

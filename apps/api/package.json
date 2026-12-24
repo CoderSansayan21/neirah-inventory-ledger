@@ -7,7 +7,7 @@
   },
   "scripts": {
     "build": "nest build",
-    "lint": "eslint \"{src,prisma,test}/**/*.ts\"",
+    "lint": "eslint \"{src,prisma,scripts,test}/**/*.ts\"",
     "start": "nest start",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate deploy",

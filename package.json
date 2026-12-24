@@ -10,6 +10,7 @@
     "db:generate": "npm --workspace apps/api run prisma:generate",
     "db:migrate": "npm --workspace apps/api run prisma:migrate",
     "db:seed": "npm --workspace apps/api run prisma:seed",
-    "db:reset": "npm --workspace apps/api run db:reset"
+    "db:reset": "npm --workspace apps/api run db:reset",
+    "demo:race": "npm run api:build && npm --workspace apps/api exec tsx -- scripts/race-demo.ts"
   }
 }

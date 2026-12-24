@@ -20,6 +20,7 @@ async function main(): Promise<void> {
     cwd: process.cwd(),
     env: process.env,
     stdio: 'inherit',
+    shell: process.platform === 'win32',
   });
   if (reset.status !== 0) {
     process.exitCode = reset.status ?? 1;

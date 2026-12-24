@@ -11,6 +11,7 @@ import { AuthModule } from './auth/auth.module';
 import { JwtAuthGuard } from './auth/jwt-auth.guard';
 import { RolesGuard } from './auth/roles.guard';
 import { CatalogueModule } from './catalogue/catalogue.module';
+import { MovementModule } from './movements/movement.module';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { CatalogueModule } from './catalogue/catalogue.module';
     PrismaModule,
     AuthModule,
     CatalogueModule,
+    MovementModule,
   ],
   providers: [
     { provide: APP_PIPE, useValue: new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }) },

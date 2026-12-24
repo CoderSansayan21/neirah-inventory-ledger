@@ -220,8 +220,29 @@ Role: MANAGER only. Request:
 
 The product and one zero-quantity `StockBalance` row for every warehouse are created in one transaction. Unknown fields and invalid values return `400 VALIDATION_ERROR`; a duplicate SKU returns `409 DUPLICATE_SKU`.
 
-There are no movement endpoints in T2; movement routes remain T3 scope.
+The three T3 movement endpoints are implemented. Adjustments, reversals, stock history/filtering, CSV export and frontend UI remain later-task scope.
+
+## T3 validation and transaction behavior
+
+`requestId`, `productId`, `warehouseId`, `sourceWarehouseId` and `destinationWarehouseId` are UUIDs. `quantity` must be a positive integer; zero, negative, decimal and non-integer values are rejected. `reference` and `reason` are required nonblank strings, and unexpected fields are rejected. Unknown products or warehouses return `404 NOT_FOUND`; a same-warehouse transfer returns `409 SAME_WAREHOUSE`.
+
+Each receive, issue or transfer runs in one Prisma interactive transaction. The transaction first takes `pg_advisory_xact_lock` using a deterministic PostgreSQL hash of `requestId`, then checks idempotency, updates balances, creates the movement and lines, and stores the response snapshot. Issues and transfer source lines use conditional atomic decrements (`quantity >= requestedQuantity`); an unsuccessful decrement returns `409 INSUFFICIENT_STOCK` and rolls back all writes. Transfer balance keys are sorted by `(warehouseId, productId)` before updates, so opposite-direction transfers use the same lock order. Any later failure rolls back every balance and ledger write.
+
+Only STAFF and MANAGER may call these endpoints. The actor is taken from the authenticated JWT and is never accepted in the request body. VIEWER requests return `403 FORBIDDEN`; missing or invalid tokens return `401 UNAUTHENTICATED`.
+
+The exact local race demonstration command is `npm run demo:race`. It resets and reseeds the local `inventory_ledger` database, runs the transfer/issue/competing-issue sequence, prints both concurrent results and final balances, and exits nonzero unless exactly one competing issue succeeds and Warehouse A ends at 1.
 
 ## Idempotency result semantics
 
-The server computes `payloadHash` deterministically from the action, authenticated actor ID, and canonical request payload. The canonical representation uses recursively sorted object keys, stable array order and compact UTF-8 JSON before SHA-256 hashing. The same `requestId` with the same hash returns the immutable `responseSnapshot` captured at the original commit, including the originally stored movement lines, transfer locations, resulting balances and `balanceAfter` values. It does not substitute the current `StockBalance` quantity. The same `requestId` with a different hash is rejected with `409 REQUEST_ID_REUSED`.
+For T3 movement requests, the server computes `payloadHash` deterministically from the action, authenticated actor ID and normalized business payload: product, warehouse(s), quantity, reference and reason. Timestamps and `requestId` are excluded.
+
+The canonical representation uses recursively sorted object keys, stable array order and compact UTF-8 JSON before SHA-256 hashing.
+
+After taking the request advisory lock, the server checks whether the `requestId` already exists:
+
+- **Same request ID + same actor + same action and payload:** returns the original immutable `responseSnapshot` with `idempotentReplay: true`.
+- **Same request ID + different actor, action or payload:** rejected with `409 REQUEST_ID_REUSED`.
+
+The original response snapshot preserves the movement lines, transfer locations, resulting balances and `balanceAfter` values captured at the original commit. It does not substitute the current `StockBalance` quantity.
+
+The request ID itself is always compared as well as the hash, so a hash collision cannot alias a different request.

@@ -60,7 +60,13 @@ export class ApiExceptionFilter implements ExceptionFilter {
       };
     }
 
-    const code = status === 401 ? 'UNAUTHENTICATED' : status === 403 ? 'FORBIDDEN' : 'INTERNAL_ERROR';
+    const code = status === 401
+      ? 'UNAUTHENTICATED'
+      : status === 403
+        ? 'FORBIDDEN'
+        : status === 404
+          ? 'NOT_FOUND'
+          : 'INTERNAL_ERROR';
     const message = typeof exceptionResponse === 'string' ? exceptionResponse : exception.message;
     return { requestId, code, message };
   }

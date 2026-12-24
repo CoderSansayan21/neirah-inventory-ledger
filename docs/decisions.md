@@ -4,13 +4,13 @@ This document records the P0 design choices. Each decision includes one rejected
 
 ## D-01: PostgreSQL and one movement service
 
-Use PostgreSQL with Prisma and route every stock mutation through one NestJS movement service. Controllers validate/dispatch; services apply rules; Prisma calls remain out of controllers.
+Use PostgreSQL with Prisma and route every stock mutation through one NestJS movement service. T3 implements receive, issue and transfer through this single service. Controllers validate/dispatch; services apply rules; Prisma calls remain out of controllers.
 
 Rejected alternative: allow receive, issue and transfer controllers to update balances independently. That creates multiple write paths and makes atomicity and reconciliation harder to guarantee.
 
 ## D-02: Transaction strategy
 
-Each mutation begins one database transaction by taking `pg_advisory_xact_lock` on a deterministic hash of `requestId`, then looking up an existing `Movement`. A matching `payloadHash` returns its immutable `responseSnapshot`; a different hash returns HTTP 409. Only a new request proceeds to lock balances, update them, and insert the `Movement` with its `responseSnapshot` and lines. Transfer creates the two signed lines and updates both balances in that transaction. Issue and decrease operations use a conditional `UPDATE ... WHERE quantity >= requested` and treat zero affected rows as insufficient stock. Database checks provide a final nonnegative invariant. Ledger rows are never updated after insertion.
+Each T3 mutation begins one database transaction by taking `pg_advisory_xact_lock` on a deterministic hash of `requestId`, then looking up an existing `Movement`. A matching `payloadHash` returns its immutable `responseSnapshot`; a different hash returns HTTP 409. T3 hashes the action, authenticated actor ID and normalized business payload, excluding timestamps and requestId. Only a new request proceeds to lock balances, update them, and insert the `Movement` with its `responseSnapshot` and lines. Transfer creates the two signed lines and updates both balances in that transaction. Issue and decrease operations use a conditional `UPDATE ... WHERE quantity >= requested` and treat zero affected rows as insufficient stock. Database checks provide a final nonnegative invariant. Ledger rows are never updated after insertion.
 
 Rejected alternative: update the balance first and write the ledger asynchronously. A process failure could leave stock and history inconsistent.
 
@@ -22,9 +22,15 @@ Rejected alternative: lock rows in request order. It permits avoidable deadlocks
 
 ## D-04: Idempotency
 
-Require a client-generated stable UUID `requestId` on every mutation. Inside the transaction, first take `pg_advisory_xact_lock` on a deterministic hash of the request ID, then look up the unique `Movement.requestId`. Persist the request ID with a SHA-256 hash over deterministic UTF-8 canonical JSON containing the action, authenticated actor ID, and canonical request payload. Canonical JSON recursively sorts object keys, preserves array order and uses no insignificant whitespace. On commit, store the complete successful response body in an immutable `responseSnapshot`. The same request ID and hash returns that snapshot, including the originally stored `MovementLine.balanceAfter` values; it never substitutes the current stock balance. The same ID with a different hash returns HTTP 409. Only new requests touch balances or insert ledger rows. The UI retains the ID for timeout retries.
+Require a client-generated stable UUID `requestId` on every mutation. Inside the transaction, first take `pg_advisory_xact_lock` on a deterministic hash of the request ID, then look up the unique `Movement.requestId`.
 
-Rejected alternative: hash only the request body or use a client-generated movement ID without actor/action context. A reused ID across actions or actors, or with changed business data, could be silently misinterpreted.
+Persist the request ID with a SHA-256 hash over deterministic UTF-8 canonical JSON containing the action, authenticated actor ID and canonical business request payload. Timestamps and requestId are excluded. Canonical JSON recursively sorts object keys, preserves array order and uses no insignificant whitespace.
+
+On commit, store the complete successful response body in an immutable `responseSnapshot`. The same request ID with the same actor, action and payload returns that snapshot with `idempotentReplay: true`, including the originally stored `MovementLine.balanceAfter` values; it never substitutes the current stock balance.
+
+The same request ID with a different actor, action or business payload returns HTTP 409 `REQUEST_ID_REUSED`. Only new requests touch balances or insert ledger rows. The UI retains the ID for timeout retries.
+
+Rejected alternative: hash only the request body without action or authenticated actor context. A reused ID across different actors or actions could otherwise be treated as the original request, potentially returning another actor's response instead of rejecting the reuse.
 
 ## D-05: Append-only enforcement
 
@@ -116,6 +122,15 @@ Core and history pages show loading, empty, error and success states; mutation r
 
 Rejected alternative: treat the API as sufficient and omit failure/retry states. The brief requires an independently demonstrable workflow through the UI as well as API authorization tests.
 
+## D-20: Contradictions and unresolved ambiguities
+
+- The brief says adjustment and compensating reversal but lists only `/movements/adjust`; this design uses that endpoint, with `reversalOfMovementId` optional for normal adjustments and classifying the movement as `REVERSAL` when present.
+- The brief says read-only users but does not name a role; this design uses `VIEWER`.
+- The brief does not specify a low-stock threshold; the project instruction sets it to `<= 5`.
+- The brief does not specify the request-ID field location/format, error format, pagination parameters, date bounds, CSV columns, auth endpoints, or reference uniqueness; the assumptions above define a provisional contract.
+- The brief permits either seeded opening movements or documented starting balances; this design chooses opening movements.
+- The brief's receive/issue form has one warehouse, while transfer requires source and destination; the API separates those shapes as described in `docs/api.md`.
+
 ## D-21: Historical balance snapshots
 
 Each `MovementLine` stores `balanceAfter`, the resulting balance for its warehouse/product immediately after that movement commits. It is immutable historical data. Duplicate request replay returns the original stored line and `balanceAfter`, not the current `StockBalance` after later movements. Signed quantity is the sole direction indicator: positive increases stock and negative decreases stock.
@@ -139,12 +154,3 @@ Rejected alternative: allow multiple partial reversal rows without a defined all
 Implement the `CHECK (quantity >= 0)` constraints, append-only triggers, and any cross-column invariants that Prisma schema syntax cannot express through custom SQL in Prisma migration files. The Prisma schema is not treated as proof that these database protections exist; migrations and database inspection must establish them.
 
 Rejected alternative: rely on application validation or assume Prisma generates unsupported checks/triggers. Either leaves direct database writes or migration behavior insufficiently protected.
-
-## D-20: Contradictions and unresolved ambiguities
-
-- The brief says adjustment and compensating reversal but lists only `/movements/adjust`; this design uses that endpoint, with `reversalOfMovementId` optional for normal adjustments and classifying the movement as `REVERSAL` when present.
-- The brief says read-only users but does not name a role; this design uses `VIEWER`.
-- The brief does not specify a low-stock threshold; the project instruction sets it to `<= 5`.
-- The brief does not specify the request-ID field location/format, error format, pagination parameters, date bounds, CSV columns, auth endpoints, or reference uniqueness; the assumptions above define a provisional contract.
-- The brief permits either seeded opening movements or documented starting balances; this design chooses opening movements.
-- The brief's receive/issue form has one warehouse, while transfer requires source and destination; the API separates those shapes as described in `docs/api.md`.
