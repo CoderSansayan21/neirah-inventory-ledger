@@ -231,7 +231,7 @@ Role: MANAGER only. Request:
 
 The product and one zero-quantity `StockBalance` row for every warehouse are created in one transaction. Unknown fields and invalid values return `400 VALIDATION_ERROR`; a duplicate SKU returns `409 DUPLICATE_SKU`.
 
-The T3 movement endpoints and T4 adjustment, reversal, stock query, movement history, CSV export and reconciliation APIs are implemented. Frontend UI remains later-task scope.
+The T3 movement endpoints and T4 adjustment, reversal, stock query, movement history, CSV export and reconciliation APIs are implemented. T5 provides the web UI core for login, stock viewing, and receive/issue/transfer submissions; movement history, adjustments, reversals, CSV and reconciliation screens remain out of T5 scope.
 
 ## T3 validation and transaction behavior
 

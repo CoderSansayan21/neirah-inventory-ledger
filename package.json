@@ -1,12 +1,16 @@
 {
   "name": "neirah-inventory-ledger",
   "private": true,
-  "workspaces": ["apps/api"],
+  "workspaces": ["apps/api", "apps/web"],
   "scripts": {
     "api:build": "npm --workspace apps/api run build",
     "api:lint": "npm --workspace apps/api run lint",
     "api:test": "npm --workspace apps/api run test",
     "api:typecheck": "npm --workspace apps/api run typecheck",
+    "web:build": "npm --workspace apps/web run build",
+    "web:lint": "npm --workspace apps/web run lint",
+    "web:test": "npm --workspace apps/web run test",
+    "web:typecheck": "npm --workspace apps/web run typecheck",
     "db:generate": "npm --workspace apps/api run prisma:generate",
     "db:migrate": "npm --workspace apps/api run prisma:migrate",
     "db:seed": "npm --workspace apps/api run prisma:seed",

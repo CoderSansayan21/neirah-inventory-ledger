@@ -21,6 +21,7 @@ export const envSchema = z.object({
   TEST_DATABASE_URL: postgresUrlSchema.optional(),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters.'),
   JWT_EXPIRES_IN: z.string().regex(/^\d+[smhd]$/, 'JWT_EXPIRES_IN must use a duration such as 1h or 30m.').default('1h'),
+  WEB_ORIGIN: z.string().url().default('http://localhost:3001'),
 });
 
 export type AppEnv = z.infer<typeof envSchema>;
