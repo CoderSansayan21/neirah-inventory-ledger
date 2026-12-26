@@ -11,7 +11,7 @@ export interface StockItem {
   productId: string; sku: string; productName: string; unit: string;
   quantity: number; lowStock: boolean;
 }
-export interface Page<T> { items: T[]; page: number; limit?: number; pageSize?: number; total: number; totalPages?: number; hasNext?: boolean; hasPrevious?: boolean }
+export interface Page<T> { items: T[]; page: number; pageSize?: number; total: number; totalPages?: number; hasNext?: boolean; hasPrevious?: boolean }
 export interface MovementPayload {
   requestId: string; productId: string; quantity: number; reference: string; reason: string;
   warehouseId?: string; sourceWarehouseId?: string; destinationWarehouseId?: string;

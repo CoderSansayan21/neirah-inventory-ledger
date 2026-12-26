@@ -1,5 +1,6 @@
-import { Transform, Type } from 'class-transformer';
-import { IsBoolean, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { Transform } from 'class-transformer';
+import { IsBoolean, IsOptional, IsString } from 'class-validator';
+import { PaginationDto } from '../../catalogue/dto/pagination.dto';
 
 function parseBoolean(value: unknown): unknown {
   if (value === 'true') return true;
@@ -7,7 +8,7 @@ function parseBoolean(value: unknown): unknown {
   return value;
 }
 
-export class StockQueryDto {
+export class StockQueryDto extends PaginationDto {
   @IsOptional()
   @IsString()
   warehouse?: string;
@@ -21,16 +22,4 @@ export class StockQueryDto {
   @IsBoolean()
   lowStock?: boolean;
 
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  page = 1;
-
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(1)
-  @Max(100)
-  limit = 25;
 }

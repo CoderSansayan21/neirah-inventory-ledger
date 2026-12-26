@@ -53,5 +53,5 @@ export const api = {
   movement: (action: 'receive' | 'issue' | 'transfer', payload: MovementPayload) => apiRequest(`/movements/${action}`, { method: 'POST', body: JSON.stringify(payload) }),
   adjust: (payload: MovementPayload) => apiRequest('/movements/adjust', { method: 'POST', body: JSON.stringify(payload) }),
   stockExport: (params: URLSearchParams) => apiRequest<string>(`/stock/export?${params.toString()}`),
-  reconciliation: () => apiRequest<{ items: ReconciliationItem[]; total: number; discrepancyCount: number; reconciled: boolean }>('/stock/reconciliation'),
+  reconciliation: (params: URLSearchParams) => apiRequest<{ items: ReconciliationItem[]; page: number; pageSize: number; totalRows: number; mismatchCount: number; totalPages: number; hasNext: boolean; hasPrevious: boolean; reconciled: boolean }>(`/stock/reconciliation?${params.toString()}`),
 };

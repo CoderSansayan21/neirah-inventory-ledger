@@ -62,12 +62,6 @@ Use `STAFF`, `MANAGER` and `VIEWER`. MANAGER inherits STAFF actions because the 
 
 Rejected alternative: add separate `ADMIN` and `AUDITOR` roles. The brief does not require them and extra roles would expand scope.
 
-## D-28: Web session storage for JWT sessions
-
-The web client stores the authenticated JWT and safe user projection in `sessionStorage`, never `localStorage`. This keeps the session scoped to the browser tab and clears it when the tab/session ends, reducing persistence on shared devices. The trade-off is that closing the tab loses the session and sessionStorage does not protect against an XSS vulnerability; the API remains the security boundary and all protected requests still require backend JWT and role guards.
-
-Rejected alternative: store the bearer token in localStorage for persistence across browser restarts. That improves convenience but leaves a long-lived token available to scripts in the origin and was not necessary for this assessment UI.
-
 ## D-10: Authentication
 
 Use hashed passwords, JWT bearer authentication and API role guards. Sample credentials are fictional and documented outside committed secrets; `.env.example` contains names only.
@@ -178,3 +172,9 @@ Rejected alternative: load all stock/history rows into memory and paginate or ex
 Reconciliation aggregates `MovementLine.signedQuantity` in PostgreSQL by warehouse and product, joins that result to mutable `StockBalance`, and reports differences without correcting them. This is `O(n)` in movement lines at the database level and preserves an auditable discrepancy instead of hiding it.
 
 Rejected alternative: trust current balances or run one query per product/warehouse. The former cannot detect drift and the latter creates an N+1 reconciliation path.
+
+## D-28: Web session storage for JWT sessions
+
+The web client stores the authenticated JWT and safe user projection in `sessionStorage`, never `localStorage`. This keeps the session scoped to the browser tab and clears it when the tab/session ends, reducing persistence on shared devices. The trade-off is that closing the tab loses the session and sessionStorage does not protect against an XSS vulnerability; the API remains the security boundary and all protected requests still require backend JWT and role guards.
+
+Rejected alternative: store the bearer token in localStorage for persistence across browser restarts. That improves convenience but leaves a long-lived token available to scripts in the origin and was not necessary for this assessment UI.

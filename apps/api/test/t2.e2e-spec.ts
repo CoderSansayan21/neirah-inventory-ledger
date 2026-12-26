@@ -193,6 +193,13 @@ describe('T2 auth and catalogue API', () => {
     expect(warehouses.body.items).toHaveLength(2);
     expect(warehouses.body.pageSize).toBe(2);
 
+    const defaults = await request('/warehouses', auth(staffToken));
+    expect(defaults.status).toBe(200);
+    expect(defaults.body.pageSize).toBe(10);
+
+    expect((await request('/warehouses?page=0', auth(staffToken))).status).toBe(400);
+    expect((await request('/warehouses?pageSize=101', auth(staffToken))).status).toBe(400);
+
     const products = await request(
       '/products?sku=SKU-001&page=1&pageSize=1',
       auth(viewerToken),

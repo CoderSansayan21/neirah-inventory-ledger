@@ -42,12 +42,12 @@ export class MovementQueryService {
     }
 
     const where: Prisma.MovementLineWhereInput = conditions.length > 0 ? { AND: conditions } : {};
-    const skip = (query.page - 1) * query.limit;
+    const skip = (query.page - 1) * query.pageSize;
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.movementLine.findMany({
         where,
         skip,
-        take: query.limit,
+        take: query.pageSize,
         orderBy: [{ movement: { createdAt: 'desc' } }, { movementId: 'desc' }, { id: 'desc' }],
         include: {
           movement: {
@@ -92,9 +92,9 @@ export class MovementQueryService {
       requestId,
       items,
       page: query.page,
-      limit: query.limit,
+      pageSize: query.pageSize,
       total,
-      totalPages: Math.ceil(total / query.limit),
+      totalPages: Math.ceil(total / query.pageSize),
       hasNext: skip + items.length < total,
       hasPrevious: query.page > 1,
     };

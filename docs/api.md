@@ -1,6 +1,6 @@
 # API contract
 
-All endpoints use JSON and UTC ISO-8601 timestamps. Protected endpoints require `Authorization: Bearer <JWT>`. Mutation requests require a stable `requestId` (UUID) in the body. Every response includes `requestId` in the body and `X-Request-Id` in the header. Catalogue pagination uses `page` (1-based) and `pageSize` (default 25, maximum 100); T4 stock and movement queries use `page` and `limit` (default 25, maximum 100).
+All endpoints use JSON and UTC ISO-8601 timestamps. Protected endpoints require `Authorization: Bearer <JWT>`. Mutation requests require a stable `requestId` (UUID) in the body. Every response includes `requestId` in the body and `X-Request-Id` in the header. Paginated endpoints use `page` (1-based) and `pageSize` (default 10, maximum 100), from one shared API pagination contract. Invalid page or pageSize values return `400 VALIDATION_ERROR`.
 
 ## Roles
 
@@ -133,9 +133,9 @@ Inside the transaction, the idempotent request lookup/replay check occurs before
 
 ## Read endpoints
 
-### `GET /stock?warehouse=&sku=&lowStock=&page=&limit=`
+### `GET /stock?warehouse=&sku=&lowStock=&page=&pageSize=`
 
-Roles: STAFF, MANAGER, VIEWER. Optional filters are `warehouse` (warehouse ID or code), `sku` (case-insensitive contains), `lowStock=true|false`, `page` and `limit`. `lowStock=true` selects quantity `<= 5`; `lowStock=false` selects quantity `> 5`. Results are database-paginated and include product, warehouse, quantity, unit and `lowStock`.
+Roles: STAFF, MANAGER, VIEWER. Optional filters are `warehouse` (warehouse ID or code), `sku` (case-insensitive contains), `lowStock=true|false`, `page` and `pageSize`. `lowStock=true` selects quantity `<= 5`; `lowStock=false` selects quantity `> 5`. Results are database-paginated and include product, warehouse, quantity, unit and `lowStock`.
 
 ```json
 {
@@ -143,7 +143,7 @@ Roles: STAFF, MANAGER, VIEWER. Optional filters are `warehouse` (warehouse ID or
     {"warehouseId":"wh-a","warehouseCode":"A","productId":"p-1","sku":"SKU-001","quantity":5,"lowStock":true}
   ],
   "page":1,
-  "limit":25,
+  "pageSize":10,
   "total":1,
   "totalPages":1,
   "hasNext":false,
@@ -151,16 +151,16 @@ Roles: STAFF, MANAGER, VIEWER. Optional filters are `warehouse` (warehouse ID or
 }
 ```
 
-### `GET /movements?product=&sku=&warehouse=&from=&to=&page=&limit=`
+### `GET /movements?product=&sku=&warehouse=&from=&to=&page=&pageSize=`
 
-Roles: STAFF, MANAGER, VIEWER. Optional filters are `product` (product ID or SKU), `sku`, `warehouse` (warehouse ID or code), `from`, `to`, `page` and `limit`. Dates are UTC ISO-8601; `from` is inclusive and `to` is exclusive. Results are movement-line projections, so a transfer has one negative source row and one positive destination row.
+Roles: STAFF, MANAGER, VIEWER. Optional filters are `product` (product ID or SKU), `sku`, `warehouse` (warehouse ID or code), `from`, `to`, `page` and `pageSize`. Dates are UTC ISO-8601; `from` is inclusive and `to` is exclusive. Results are movement-line projections, so a transfer has one negative source row and one positive destination row.
 
 ```json
 {
   "items":[
     {
       "movementId":"4d2e9ef9-2c84-4df1-94c7-7adf1b1c3c11",
-      "actor":"staff@example.test",
+      "actor":{"id":"<user-uuid>","email":"staff@example.test","role":"STAFF"},
       "timestamp":"2026-01-01T10:00:00Z",
       "action":"ISSUE",
       "signedQuantity":-2,
@@ -172,7 +172,7 @@ Roles: STAFF, MANAGER, VIEWER. Optional filters are `product` (product ID or SKU
     }
   ],
   "page":1,
-  "limit":25,
+  "pageSize":10,
   "total":1,
   "totalPages":1,
   "hasNext":false,
@@ -186,9 +186,11 @@ Each history row includes actor ID/email/role, timestamp, action, product/SKU/na
 
 Roles: STAFF, MANAGER, VIEWER. Accepts the same warehouse, SKU and low-stock filters as `/stock`, ignores pagination and returns every matching balance as `text/csv`. Columns are SKU, product name, warehouse code, warehouse name, current quantity and low-stock status. Fields containing commas, quotes or newlines are RFC-style escaped; values beginning with `=`, `+`, `-` or `@` receive a leading apostrophe before CSV escaping to prevent spreadsheet formula execution.
 
-### `GET /stock/reconciliation`
+### `GET /stock/reconciliation?page=1&pageSize=10`
 
-Roles: STAFF, MANAGER, VIEWER. Uses SQL aggregation of all signed movement lines grouped by product and warehouse, including opening, transfer, adjustment and reversal lines, then compares the expected quantity with `StockBalance.quantity`. It returns each row's `expectedQuantity`, `currentQuantity`, `difference` and `reconciled` flag, plus `discrepancyCount` and an overall `reconciled` value. It never changes balances.
+Roles: STAFF, MANAGER, VIEWER. Uses SQL aggregation of all signed movement lines grouped by product and warehouse, including opening, transfer, adjustment and reversal lines, then compares the expected quantity with `StockBalance.quantity`. `page` is 1-based and `pageSize` defaults to 10 with a maximum of 100. Rows are paginated in stable `warehouseCode`, then `sku` order. It returns `totalRows` and `mismatchCount` across the complete reconciliation result, not only the current page, alongside each page's rows and pagination metadata. It never changes balances.
+
+`expectedQuantity` is the combined opening-plus-movement ledger total. The endpoint does not currently split that value into separate opening and subsequent movement subtotals.
 
 ## Authentication and catalogue endpoints (T2)
 
@@ -213,11 +215,11 @@ Invalid credentials return `401 UNAUTHENTICATED`.
 
 Returns the authenticated user projection. Invalid or expired tokens return `401 UNAUTHENTICATED`.
 
-### `GET /warehouses?page=1&pageSize=25`
+### `GET /warehouses?page=1&pageSize=10`
 
 Roles: STAFF, MANAGER, VIEWER. Returns `{ requestId, items, page, pageSize, total }`, ordered by warehouse code.
 
-### `GET /products?sku=SKU-001&page=1&pageSize=25`
+### `GET /products?sku=SKU-001&page=1&pageSize=10`
 
 Roles: STAFF, MANAGER, VIEWER. `sku` is an optional case-insensitive contains search. Returns `{ requestId, items, page, pageSize, total }`.
 
@@ -231,7 +233,7 @@ Role: MANAGER only. Request:
 
 The product and one zero-quantity `StockBalance` row for every warehouse are created in one transaction. Unknown fields and invalid values return `400 VALIDATION_ERROR`; a duplicate SKU returns `409 DUPLICATE_SKU`.
 
-The T3 movement endpoints and T4 adjustment, reversal, stock query, movement history, CSV export and reconciliation APIs are implemented. T5 provides the web UI core for login, stock viewing, and receive/issue/transfer submissions; movement history, adjustments, reversals, CSV and reconciliation screens remain out of T5 scope.
+The T3 movement endpoints and T4 adjustment, reversal, stock query, movement history, CSV export and reconciliation APIs are implemented. T5 provides the web UI core for login, stock viewing, and receive/issue/transfer submissions. T6 adds movement history, manager adjustments/reversals, CSV download and reconciliation screens.
 
 ## T3 validation and transaction behavior
 

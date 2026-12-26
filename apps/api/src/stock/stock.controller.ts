@@ -1,5 +1,6 @@
 import { Controller, Get, Query, Res } from '@nestjs/common';
 import { RequestId } from '../common/current-user.decorator';
+import { PaginationDto } from '../catalogue/dto/pagination.dto';
 import { StockQueryDto } from './dto/stock-query.dto';
 import { StockService } from './stock.service';
 
@@ -19,8 +20,8 @@ export class StockController {
   }
 
   @Get('reconciliation')
-  reconciliation(@RequestId() requestId: string) {
-    return this.stockService.reconcile(requestId);
+  reconciliation(@Query() query: PaginationDto, @RequestId() requestId: string) {
+    return this.stockService.reconcile(query, requestId);
   }
 
   @Get()

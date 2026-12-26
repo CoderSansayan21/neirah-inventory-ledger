@@ -305,14 +305,14 @@ describe('T4 adjustments, reversals, stock, history, CSV and reconciliation', ()
   });
 
   it('queries stock by warehouse, SKU and low-stock threshold with pagination for all roles', async () => {
-    const responses = await Promise.all([staffToken, managerToken, viewerToken].map((token) => request('/stock?warehouse=A&sku=SKU-001&lowStock=false&page=1&limit=1', { headers: { authorization: `Bearer ${token}` } })));
+    const responses = await Promise.all([staffToken, managerToken, viewerToken].map((token) => request('/stock?warehouse=A&sku=SKU-001&lowStock=false&page=1&pageSize=1', { headers: { authorization: `Bearer ${token}` } })));
     expect(responses.every((result) => result.status === 200)).toBe(true);
     expect(responses[0].body.total).toBe(1);
-    expect(responses[0].body.limit).toBe(1);
-    const low = await request('/stock?warehouse=A&lowStock=true&limit=100', { headers: { authorization: `Bearer ${staffToken}` } });
+    expect(responses[0].body.pageSize).toBe(1);
+    const low = await request('/stock?warehouse=A&lowStock=true&pageSize=100', { headers: { authorization: `Bearer ${staffToken}` } });
     expect(low.status).toBe(200);
     expect((low.body.items as Array<Record<string, unknown>>).every((item) => (item.quantity as number) <= 5)).toBe(true);
-    const invalid = await request('/stock?limit=101', { headers: { authorization: `Bearer ${staffToken}` } });
+    const invalid = await request('/stock?pageSize=101', { headers: { authorization: `Bearer ${staffToken}` } });
     expect(invalid.status).toBe(400);
   });
 
@@ -325,7 +325,7 @@ describe('T4 adjustments, reversals, stock, history, CSV and reconciliation', ()
     const adjustment = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify({ requestId: randomUUID(), productId: f.productId, warehouseId: f.warehouseA, quantity: 2, direction: 'INCREASE', reference: 'H-ADJUST', reason: 'History adjustment' }) });
     const adjustmentReversal = await request('/movements/adjust', { ...auth(managerToken), method: 'POST', body: JSON.stringify({ ...reversalBody(f, adjustment.body.movementId as string, 2), reference: 'H-REVERSAL', reason: 'History reversal' }) });
     expect(adjustment.status).toBe(201); expect(adjustmentReversal.status).toBe(201);
-    const historyResults = await Promise.all([staffToken, managerToken, viewerToken].map((token) => request('/movements?product=SKU-001&warehouse=A&limit=100', { headers: { authorization: `Bearer ${token}` } })));
+    const historyResults = await Promise.all([staffToken, managerToken, viewerToken].map((token) => request('/movements?product=SKU-001&warehouse=A&pageSize=100', { headers: { authorization: `Bearer ${token}` } })));
     expect(historyResults.every((result) => result.status === 200)).toBe(true);
     const history = historyResults[0];
     const items = history.body.items as Array<Record<string, unknown>>;
@@ -335,7 +335,7 @@ describe('T4 adjustments, reversals, stock, history, CSV and reconciliation', ()
     expect(items.some((item) => item.action === 'ADJUST' && item.signedQuantity === 2)).toBe(true);
     expect(items.some((item) => item.action === 'REVERSAL' && item.signedQuantity === -2)).toBe(true);
     const firstTimestamp = items[0].timestamp as string;
-    const boundary = await request(`/movements?product=SKU-001&from=${encodeURIComponent(firstTimestamp)}&to=${encodeURIComponent(firstTimestamp)}&limit=100`, { headers: { authorization: `Bearer ${staffToken}` } });
+    const boundary = await request(`/movements?product=SKU-001&from=${encodeURIComponent(firstTimestamp)}&to=${encodeURIComponent(firstTimestamp)}&pageSize=100`, { headers: { authorization: `Bearer ${staffToken}` } });
     expect(boundary.status).toBe(200);
     expect((boundary.body.items as unknown[]).length).toBe(0);
   });
@@ -344,7 +344,7 @@ describe('T4 adjustments, reversals, stock, history, CSV and reconciliation', ()
     const f = await fixture();
     await prisma.product.update({ where: { id: f.productId }, data: { name: '=SUM("bad"),line\nnext' } });
     for (const token of [staffToken, managerToken, viewerToken]) {
-      const csv = await rawRequest('/stock/export?warehouse=A&limit=1', { headers: { authorization: `Bearer ${token}` } });
+      const csv = await rawRequest('/stock/export?warehouse=A&pageSize=1', { headers: { authorization: `Bearer ${token}` } });
       expect(csv.status).toBe(200);
       expect(csv.contentType).toContain('text/csv');
       expect(csv.text.split(/\r\n/).length).toBeGreaterThan(2);
@@ -356,14 +356,19 @@ describe('T4 adjustments, reversals, stock, history, CSV and reconciliation', ()
     const f = await fixture();
     const receive = await request('/movements/receive', { ...auth(staffToken), method: 'POST', body: JSON.stringify({ requestId: randomUUID(), productId: f.productId, warehouseId: f.warehouseA, quantity: 2, reference: 'R-RECEIVE', reason: 'Reconcile receive' }) });
     expect(receive.status).toBe(201);
-    const clean = await request('/stock/reconciliation', { headers: { authorization: `Bearer ${viewerToken}` } });
+    const clean = await request('/stock/reconciliation?page=1&pageSize=1', { headers: { authorization: `Bearer ${viewerToken}` } });
     expect(clean.status).toBe(200);
+    expect(clean.body.pageSize).toBe(1);
+    expect(clean.body.items).toHaveLength(1);
+    expect(clean.body.totalRows).toBe(clean.body.total);
+    expect(clean.body.mismatchCount).toBe(clean.body.discrepancyCount);
     expect(clean.body.reconciled).toBe(true);
     await prisma.stockBalance.update({ where: { warehouseId_productId: { warehouseId: f.warehouseA, productId: f.productId } }, data: { quantity: { increment: 1 } } });
     const before = await prisma.stockBalance.findUniqueOrThrow({ where: { warehouseId_productId: { warehouseId: f.warehouseA, productId: f.productId } } });
-    const discrepancy = await request('/stock/reconciliation', { headers: { authorization: `Bearer ${staffToken}` } });
+    const discrepancy = await request('/stock/reconciliation?page=2&pageSize=1', { headers: { authorization: `Bearer ${staffToken}` } });
     expect(discrepancy.body.reconciled).toBe(false);
     expect(discrepancy.body.discrepancyCount).toBeGreaterThan(0);
+    expect(discrepancy.body.mismatchCount).toBe(discrepancy.body.discrepancyCount);
     expect((await prisma.stockBalance.findUniqueOrThrow({ where: { warehouseId_productId: { warehouseId: f.warehouseA, productId: f.productId } } })).quantity).toBe(before.quantity);
   });
 });

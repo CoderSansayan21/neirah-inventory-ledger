@@ -1,6 +1,6 @@
 # Architecture
 
-Design only. Planned stack: Next.js/Tailwind web app, NestJS API, Prisma and PostgreSQL. Controllers handle HTTP and DTO validation; services own business rules; Prisma access stays in services/repositories. All stock mutations use the movement service.
+Implemented architecture: Next.js/Tailwind web app, NestJS API, Prisma and PostgreSQL. Controllers handle HTTP and DTO validation; services own business rules; Prisma access stays in services/repositories. All stock mutations use the movement service.
 
 ## System diagram
 

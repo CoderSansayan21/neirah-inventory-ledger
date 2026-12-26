@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma.service';
 import { StockQueryDto } from './dto/stock-query.dto';
+import { PaginationDto } from '../catalogue/dto/pagination.dto';
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -44,12 +45,12 @@ export class StockService {
 
   async list(query: StockQueryDto, requestId: string) {
     const where = this.where(query);
-    const skip = (query.page - 1) * query.limit;
+    const skip = (query.page - 1) * query.pageSize;
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.stockBalance.findMany({
         where,
         skip,
-        take: query.limit,
+        take: query.pageSize,
         orderBy: [{ warehouse: { code: 'asc' } }, { product: { sku: 'asc' } }],
         include: {
           product: { select: { id: true, sku: true, name: true, unit: true } },
@@ -73,9 +74,9 @@ export class StockService {
       requestId,
       items,
       page: query.page,
-      limit: query.limit,
+      pageSize: query.pageSize,
       total,
-      totalPages: Math.ceil(total / query.limit),
+      totalPages: Math.ceil(total / query.pageSize),
       hasNext: skip + items.length < total,
       hasPrevious: query.page > 1,
     };
@@ -104,8 +105,10 @@ export class StockService {
     return `${output.map((line) => line.map(csvCell).join(',')).join('\r\n')}\r\n`;
   }
 
-  async reconcile(requestId: string) {
-    const rows = await this.prisma.$queryRaw<ReconciliationRow[]>`
+  async reconcile(query: PaginationDto, requestId: string) {
+    const skip = (query.page - 1) * query.pageSize;
+    const [rows, stats] = await this.prisma.$transaction([
+      this.prisma.$queryRaw<ReconciliationRow[]>`
       WITH ledger AS (
         SELECT ml."warehouseId", ml."productId", COALESCE(SUM(ml."signedQuantity"), 0)::int AS "expectedQuantity"
         FROM "movement_lines" ml
@@ -120,9 +123,36 @@ export class StockService {
       JOIN "products" p ON p.id = sb."productId"
       LEFT JOIN ledger l ON l."warehouseId" = sb."warehouseId" AND l."productId" = sb."productId"
       ORDER BY w.code ASC, p.sku ASC
-    `;
+      OFFSET ${skip} LIMIT ${query.pageSize}
+    `,
+      this.prisma.$queryRaw<{ totalRows: number; mismatchCount: number }[]>`
+        WITH ledger AS (
+          SELECT ml."warehouseId", ml."productId", COALESCE(SUM(ml."signedQuantity"), 0)::int AS "expectedQuantity"
+          FROM "movement_lines" ml
+          GROUP BY ml."warehouseId", ml."productId"
+        )
+        SELECT COUNT(*)::int AS "totalRows",
+               COUNT(*) FILTER (WHERE (sb.quantity - COALESCE(l."expectedQuantity", 0)) <> 0)::int AS "mismatchCount"
+        FROM "stock_balances" sb
+        LEFT JOIN ledger l ON l."warehouseId" = sb."warehouseId" AND l."productId" = sb."productId"
+      `,
+    ]);
     const items = rows.map((row) => ({ ...row, reconciled: row.difference === 0 }));
-    const discrepancyCount = items.filter((row) => !row.reconciled).length;
-    return { requestId, items, total: items.length, discrepancyCount, reconciled: discrepancyCount === 0 };
+    const totalRows = stats[0]?.totalRows ?? 0;
+    const mismatchCount = stats[0]?.mismatchCount ?? 0;
+    return {
+      requestId,
+      items,
+      page: query.page,
+      pageSize: query.pageSize,
+      totalRows,
+      mismatchCount,
+      total: totalRows,
+      discrepancyCount: mismatchCount,
+      totalPages: Math.ceil(totalRows / query.pageSize),
+      hasNext: skip + items.length < totalRows,
+      hasPrevious: query.page > 1,
+      reconciled: mismatchCount === 0,
+    };
   }
 }
