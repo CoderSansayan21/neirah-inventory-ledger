@@ -43,6 +43,15 @@ Planned task locations:
 | Filtered all-rows CSV export with formula-injection protection | `apps/api/src/stock/stock.service.ts`, `apps/api/test/t4.e2e-spec.ts` | Implemented; T4 E2E verified |
 | SQL movement-ledger reconciliation and discrepancy reporting | `apps/api/src/stock/stock.service.ts`, `apps/api/test/t4.e2e-spec.ts` | Implemented; T4 E2E verified |
 
+## T6 completion mapping
+
+| T6 deliverable | Evidence | Status |
+|---|---|---|
+| Movement history with actor, timestamp, signed quantity, reference, filters and pagination | `apps/web/app/(protected)/history/page.tsx`, `apps/web/lib/api.ts` | Implemented; web role-control tests pass |
+| Manager-only adjustment form and eligible-movement reversal confirmation | `apps/web/app/(protected)/movements/adjust/page.tsx`, `apps/web/components/adjustment-form.tsx` | Implemented; STAFF and VIEWER controls are hidden |
+| Authenticated filtered stock CSV download | `apps/web/app/(protected)/stock/page.tsx`, `apps/web/lib/api.ts` | Implemented against the existing export API |
+| Reconciliation view | `apps/web/app/(protected)/reconciliation/page.tsx`, `apps/web/lib/api.ts` | Implemented with the API's ledger total/current/match fields; separate opening and movement totals are not exposed by the existing API |
+
 ## Functional and technical requirements
 
 | ID | Brief section | Requirement | Planned task | Planned code location | Planned test | Status |
@@ -68,18 +77,18 @@ Planned task locations:
 | FR-19 | 2.3 | Allow managers to create reasoned adjustments. | T4 | Adjustment DTO/service and role guard | Manager success; staff/viewer rejection tests | Implemented; adjustment authorization, validation, atomicity and actor tests passed in T4 E2E |
 | FR-20 | 2.3 | Allow compensating reversals without editing historical entries. | T4 | Adjustment/reversal service | Reversal creates new movement test | Implemented; issue, receive and transfer reversals plus duplicate/rollback tests passed in T4 E2E |
 | FR-21 | 2.3 | Use stable request IDs to make duplicate clicks/retries safe. | T3 | Idempotency guard/repository logic; web mutation client | Same request twice returns original result | API implementation complete; duplicate/replay and changed-payload verification complete in T3 E2E; web retry client remains T6 |
-| FR-22 | 2.4 | Show movement actor, timestamp, action, signed quantity and reference. | T4, T6 | Movement query/API and history page | Movement projection test | API projection implemented and T4 E2E verified; history UI remains T6 |
-| FR-23 | 2.4 | Filter movements by product, warehouse and date. | T4, T6 | Movement query DTO/service/UI | Combined filter and pagination tests | API filters/pagination implemented and T4 E2E verified; UI remains T6 |
-| FR-24 | 2.4 | Export displayed balances. | T4, T6 | CSV service/controller and export UI | Filtered CSV response test | API CSV export implemented and T4 E2E verified; export UI remains T6 |
-| FR-25 | 2.4 | Reconcile opening balance plus signed movements to current balance. | T4, T7 | Reconciliation query/service | SQL aggregation reconciliation test | Implemented; SQL aggregation and discrepancy reporting verified in T4 E2E; formal T7 evidence remains |
+| FR-22 | 2.4 | Show movement actor, timestamp, action, signed quantity and reference. | T4, T6 | Movement query/API and history page | Movement projection test and history UI role test | Implemented; API projection and web history view complete |
+| FR-23 | 2.4 | Filter movements by product, warehouse and date. | T4, T6 | Movement query DTO/service/UI | Combined filter and pagination tests | Implemented; API filters and paginated responsive history UI complete |
+| FR-24 | 2.4 | Export displayed balances. | T4, T6 | CSV service/controller and export UI | Filtered CSV response test and authenticated download UI | Implemented; API export and stock-filtered CSV download complete |
+| FR-25 | 2.4 | Reconcile opening balance plus signed movements to current balance. | T4, T6 | Reconciliation query/service and reconciliation UI | SQL aggregation reconciliation test and reconciliation UI | Partially implemented; responsive UI shows the API ledger total, current balance and match status. The existing API does not expose separate opening and movement totals, so the UI does not fabricate them |
 | FR-26 | 2.4 | Demonstrate competing issues where only one can succeed and the rejected request has no ledger effect. | T3, T7 | Concurrency test suite and demo instructions | Two independent concurrent requests | Planned |
 | IMP-01 | 3.01 | Implement products/SKUs, warehouses and opening stock via ledger movements; use integer quantities and unique SKUs. | T1-T2 | Prisma schema, seed, `apps/api/src/catalogue/` | Schema, seed and catalogue E2E tests | Implemented; automated verification complete (T1 database 4/4 and T2 E2E 6/6 passed) |
 | IMP-02 | 3.02 | Implement receive, issue and transfer with reasons, references and authenticated actors. | T2-T3 | Auth and movement modules | Authenticated mutation integration tests | Implemented; T3 movement E2E verified (8/8 passed) |
 | IMP-03 | 3.03 | Use an append-only ledger, atomic balance updates, negative-stock prevention and duplicate prevention. | T3-T4 | Movement service, DB trigger, idempotency repository | Append-only, rollback, duplicate and race tests | Implemented through T4; adjustment/reversal rollback and idempotency tests pass, with existing T1-T3 protections preserved |
-| IMP-04 | 3.04 | Provide current stock and low-stock views by location with filters, pagination and CSV export. | T4-T6 | Stock/movement query modules and web views | API pagination/filter/export tests and UI smoke tests | API implemented and T4 E2E verified; web views remain T5-T6 |
+| IMP-04 | 3.04 | Provide current stock and low-stock views by location with filters, pagination and CSV export. | T4-T6 | Stock/movement query modules and web views | API pagination/filter/export tests and UI smoke tests | Implemented; API verified and web stock/history/export views complete |
 | IMP-05 | 3.05 | Implement manager-only adjustment as a new compensating movement. | T4 | Adjustment service/role guard | Role and ledger-history tests | Implemented; manager-only adjustment/reversal and immutable-history tests passed in T4 E2E |
 | RULE-01 | 4 | Model Product, Warehouse, StockBalance, Movement and MovementLine with SKU, quantity, locations, reason, reference, request ID, actor and timestamps. | T1 | Prisma schema/migrations | Migration schema test | Implemented; schema exercised by verified T1 database tests (4/4 passed) |
-| RULE-02 | 4 | Staff receives/issues/transfers; managers adjust with reason; read-only users view/export. | T2-T6 | `apps/api/src/auth/` guards and route/UI permissions | API and UI role matrix tests | API movement/read/export permissions implemented and T4 E2E verified; UI work remains |
+| RULE-02 | 4 | Staff receives/issues/transfers; managers adjust with reason; read-only users view/export. | T2-T6 | `apps/api/src/auth/` guards and route/UI permissions | API and UI role matrix tests | Implemented; API permissions and UI manager-only controls complete |
 | RULE-03 | 4 | No actor may edit a committed ledger entry. | T3-T4 | No mutation routes plus DB trigger | Direct DB and HTTP update/delete rejection tests | Implemented; append-only DB trigger verified by T1 database tests (HTTP acceptance remains pending with movement APIs) |
 | RULE-04 | 4 | Expose the six specified endpoints. | T2-T4 | Controllers in auth/catalogue/movements/stock | Supertest route contract tests | Planned |
 | RULE-05 | 4 | Standard quantities are positive integers; adjustment direction is explicit. | T3-T4 | DTO validation | Validation matrix tests | T3 standard-quantity validation implemented and verified; adjustment direction remains T4 |

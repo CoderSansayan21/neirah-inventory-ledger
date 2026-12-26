@@ -1,5 +1,5 @@
 import { clearSession, readSession } from './session';
-import type { ApiError, Page, Product, StockItem, User, Warehouse, MovementPayload } from './types';
+import type { ApiError, Page, Product, StockItem, User, Warehouse, MovementPayload, MovementHistoryItem, ReconciliationItem } from './types';
 
 const API_BASE_URL = (process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:3000').replace(/\/$/, '');
 const TIMEOUT_MS = 10000;
@@ -49,5 +49,9 @@ export const api = {
   warehouses: () => apiRequest<{ items: Warehouse[] }>('/warehouses?page=1&pageSize=100'),
   products: (sku = '') => apiRequest<{ items: Product[] }>(`/products?page=1&pageSize=100${sku ? `&sku=${encodeURIComponent(sku)}` : ''}`),
   stock: (params: URLSearchParams) => apiRequest<Page<StockItem>>(`/stock?${params.toString()}`),
+  history: (params: URLSearchParams) => apiRequest<Page<MovementHistoryItem>>(`/movements?${params.toString()}`),
   movement: (action: 'receive' | 'issue' | 'transfer', payload: MovementPayload) => apiRequest(`/movements/${action}`, { method: 'POST', body: JSON.stringify(payload) }),
+  adjust: (payload: MovementPayload) => apiRequest('/movements/adjust', { method: 'POST', body: JSON.stringify(payload) }),
+  stockExport: (params: URLSearchParams) => apiRequest<string>(`/stock/export?${params.toString()}`),
+  reconciliation: () => apiRequest<{ items: ReconciliationItem[]; total: number; discrepancyCount: number; reconciled: boolean }>('/stock/reconciliation'),
 };
